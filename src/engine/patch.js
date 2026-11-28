@@ -164,7 +164,23 @@ export function patchEngine(input, build, role = null) {
       find:    "20 0b 0e 04 02 00 00 01 00 0b 20 0b",
       replace: "20 0b 0e 04 00 00 00 01 00 0b 20 0b",
     }));
-    edits.set(slot("drawOverheadNames"), (body) => patchNameplateText(patchNameplateColor(body), functions.dvarGetString[0]));
+    edits.set(slot("drawOverheadNames"), (body) => {
+      if (role === "guest") {
+        // CG_DrawOverheadNames normally skips cg->clientNum. On a guest this can
+        // still identify the host. Prefer the server-assigned slot once the roster arrives.
+        // Local 4 is scratch here; the following native paths assign it before reading it.
+        body = replaceOnce({
+          fn: "CG_DrawOverheadNames self check",
+          find: "20 0a 28 02 00 20 05 47 0d 00",
+          replace: [
+            ...op.i32(build.mailbox.scoreViewer), ...op.atomicLoad, ...op.tee(4), ...op.i32(1), op.i32Sub,
+            ...op.get(10), ...op.i32Load, ...op.get(4), 0x1b, // select roster slot or native fallback
+            ...op.get(5), 0x47, 0x0d, 0, // target differs: continue to draw it
+          ],
+        })(body);
+      }
+      return patchNameplateText(patchNameplateColor(body), functions.dvarGetString[0]);
+    });
   }
   if (role && functions.itemPaint) {
     // Ownerdraw 288 (the right-hand money HUD). This load supplies the viewer id for

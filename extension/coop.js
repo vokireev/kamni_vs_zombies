@@ -1955,7 +1955,32 @@
         find: "20 0b 0e 04 02 00 00 01 00 0b 20 0b",
         replace: "20 0b 0e 04 00 00 00 01 00 0b 20 0b"
       }));
-      edits.set(slot("drawOverheadNames"), (body) => patchNameplateText(patchNameplateColor(body), functions.dvarGetString[0]));
+      edits.set(slot("drawOverheadNames"), (body) => {
+        if (role === "guest") {
+          body = replaceOnce({
+            fn: "CG_DrawOverheadNames self check",
+            find: "20 0a 28 02 00 20 05 47 0d 00",
+            replace: [
+              ...op.i32(build.mailbox.scoreViewer),
+              ...op.atomicLoad,
+              ...op.tee(4),
+              ...op.i32(1),
+              op.i32Sub,
+              ...op.get(10),
+              ...op.i32Load,
+              ...op.get(4),
+              27,
+              // select roster slot or native fallback
+              ...op.get(5),
+              71,
+              13,
+              0
+              // target differs: continue to draw it
+            ]
+          })(body);
+        }
+        return patchNameplateText(patchNameplateColor(body), functions.dvarGetString[0]);
+      });
     }
     if (role && functions.itemPaint) {
       edits.set(slot("itemPaint"), replaceOnce({
