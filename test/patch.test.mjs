@@ -21,7 +21,7 @@ if (!build) {
   process.exit(1);
 }
 
-// SHA-256 of the patched engine per role, recorded when the patches were verified in game.
+// SHA-256 of the patched engine per role, for reproducible static builds. In-game acceptance is separate.
 const EXPECTED = {
   "42be1c35025afa61ed1f0fc4558ca15c45c49b37dfdc458d3ebbe30f8c958036": {
     solo: "dbfc8c74e5527236cc2f2250ebfd569aaf526923bf0bb8c5db8ca70cf2bad915",
@@ -35,8 +35,8 @@ const EXPECTED = {
   },
   "61192df377020627f52fa7e9fd28047bd53662aa46e5e3cd6e7fad0c5c35cc98": {
     solo: "886c6e9001bd4e27df75f45bb852511aba0714993cb48d12f0e9f2d189d700b6",
-    host: "8b0e795a40900f6aaea0033757b03e73ebe3b2825f3dc2d6ca33c29db01f060f",
-    guest: "e5d0b362676c7fd4f59148e05b1e2708d4cf31a672ec5bab7dfefdea839550cd",
+    host: "76f3f5085ac39e06d90a987f6e291b2113655777de6592604d7fa2b8bd30a572",
+    guest: "428a43dc8b99bf943da9c1e347e3615518c04a762a7fde741105d1a2a8cd261e",
   },
 };
 

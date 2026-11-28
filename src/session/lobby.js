@@ -1,4 +1,4 @@
-// The lobby every player sees: four rows, host first. The host builds it from what it knows about each guest and
+// The lobby every player sees: five rows, host first. The host builds it from what it knows about each guest and
 // broadcasts it; guests show the host's copy, with their own row filled in from their own state.
 import { MAX_GUESTS } from "../../relay/src/protocol.js";
 import { SLOT } from "../engine/builds.js";
@@ -12,7 +12,7 @@ const roundPing = (rtt) => (Number.isFinite(rtt) ? Math.round(rtt) : null);
 const LEFT_VISIBLE_MS = 60000;
 
 /**
- * Host: [{ n, name, host?, status, tone, ping }] for players 1..4.
+ * Host: lobby rows for players 1..5. slot is the engine client number, independent of seat and join order.
  * status: picking | loading | lobby | ingame | ready | opening | turn | joining | reconnecting | left | disconnected | free
  * tone: ok | wait | bad | "" (the colour of the status dot)
  */
@@ -20,12 +20,13 @@ export function hostRoster(session) {
   const screen = pageScreen();
   const playing = screen === "playing";
   const [hostStatus, hostTone] = playing ? ["ingame", "ok"] : screen === "ready" ? ["lobby", "ok"] : session.engine || screen === "loading" || screen === "download" ? ["loading", "wait"] : ["picking", "wait"];
-  const players = [{ n: 1, name: session.name, host: true, status: hostStatus, tone: hostTone, ping: null }];
+  const players = [{ n: 1, slot: session.hostSlot ?? null, name: session.name, host: true, status: hostStatus, tone: hostTone, ping: null }];
   const rtts = session.stats?.rtts ?? {};
   for (let seat = 1; seat <= MAX_GUESTS; seat += 1) {
     const g = session.guests.get(seat);
     const [status, tone] = guestStatus(session, g, seat, playing);
-    players.push({ n: seat + 1, name: status === "free" ? "" : cleanName(g?.state?.name), status, tone, ping: g?.present ? roundPing(rtts[seat]) : null });
+    const slot = g?.present && g.slot?.state >= SLOT.connected ? g.slot.slot : null;
+    players.push({ n: seat + 1, slot, name: status === "free" ? "" : cleanName(g?.state?.name), status, tone, ping: g?.present ? roundPing(rtts[seat]) : null });
   }
   return { t: "lobby", players, slug: MAP_SLUGS[session.zone ?? currentZone()] ?? null, horde: currentHorde(), playing };
 }
@@ -44,16 +45,34 @@ function guestStatus(session, g, seat, playing) {
 
 /** Host: sends the lobby to every guest when it changes, and every 5 s regardless. */
 export function broadcastLobby(session) {
+  const lobby = hostRoster(session);
+  syncNameplates(session, lobby.players);
   if (!session.peer) {
     session.sentLobby = null;
     return;
   }
-  const lobby = hostRoster(session);
   const key = JSON.stringify(lobby);
   if (key === session.sentLobby && Date.now() - (session.sentLobbyAt ?? 0) <= 5000) return;
   session.sentLobby = key;
   session.sentLobbyAt = Date.now();
   send(session, lobby);
+}
+
+/** Mirror changes to the five local renderer dvars. A busy command mailbox is retried next tick. */
+export function syncNameplates(session, players) {
+  if (!session.engine || !session.build?.functions.drawOverheadNames) return;
+  const names = Array(MAX_GUESTS + 1).fill("");
+  for (const player of (players ?? []).slice(0, names.length)) {
+    if (!Number.isInteger(player?.slot) || player.slot < 0 || player.slot >= names.length) continue;
+    if (!Number.isInteger(player.n) || player.n < 1 || player.n > names.length) continue;
+    names[player.slot] = cleanName(player.name) || `Player ${player.n}`;
+  }
+  const previous = session.nameplateNames ?? [];
+  const commands = [];
+  for (const [slot, name] of names.entries()) {
+    if (name !== (previous[slot] ?? "")) commands.push(`set knm${slot} "${name}"`);
+  }
+  if (commands.length && session.engine.command(commands.join("\n"))) session.nameplateNames = names;
 }
 
 /** Guest: the host's lobby (or an empty one until it arrives), with our own row from our own state. */

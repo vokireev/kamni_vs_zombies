@@ -72,6 +72,7 @@ export function hostTick(session) {
 
   // Match server slots to seats by the loopback port each seat sends from.
   const slots = engine && session.queues ? engine.serverSlots() : [];
+  session.hostSlot = slots.find((s) => s.loopback && s.port === 0 && s.state >= SLOT.connected)?.slot ?? null;
   for (let seat = 1; seat <= MAX_GUESTS; seat += 1) {
     const port = session.queues?.seats[seat]?.port;
     const slot = port ? slots.find((s) => s.loopback && s.port === port) ?? null : null;

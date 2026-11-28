@@ -4,6 +4,7 @@ import { BUILDS } from "../engine/builds.js";
 import { EngineMemory } from "../engine/memory.js";
 import { patchEngine } from "../engine/patch.js";
 import { sha256 } from "../engine/wasm.js";
+import { insertBeforeDevmap } from "../game/page.js";
 import { T } from "../ui/strings.js";
 import { prepareGuest } from "./guest.js";
 import { prepareHost } from "./host.js";
@@ -72,6 +73,9 @@ export function hookMain(session) {
           if (!session.mode || !session.patched) return original.call(this, args);
           return (async () => {
             try {
+              if (session.build.functions.drawOverheadNames) {
+                insertBeforeDevmap(args, ["+set", "cg_drawFriendlyNames", "1", "+set", "team_indicator", "1"]);
+              }
               if (session.mode === "host") prepareHost(session, Module, args);
               else await prepareGuest(session, Module, args);
             } catch (error) {

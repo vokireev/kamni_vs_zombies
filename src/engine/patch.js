@@ -1,7 +1,7 @@
 // Edits applied to the engine's wasm before the page instantiates it. Every edit is tied to a function verified by
 // name, so a different engine build is refused instead of being patched blindly.
 import { FIFTH_PLAYER_RGB } from "../game/player-colors.js";
-import { patchNameplateColor } from "./nameplate-color.js";
+import { patchNameplateColor, patchNameplateText } from "./nameplate-color.js";
 import { functionNames, hex, localsEnd, op, readI32, readU32, encodeU32, readModule, rewriteFunctions } from "./wasm.js";
 
 /**
@@ -158,7 +158,16 @@ export function patchEngine(input, build, role = null) {
     // solo never runs into: leave the attachment as it was instead.
     [slot("cachedTagUpdate"), dropCalls(functions.comError[0], 3, 2)],
   ]);
-  if (role && functions.drawOverheadNames) edits.set(slot("drawOverheadNames"), patchNameplateColor);
+  if (role && functions.drawOverheadNames) {
+    // The original team switch rejects TEAM_FREE (0) outright. In co-op, compare
+    // that team with the other player's team just as for allies. Keep the native visibility test.
+    edits.set(slot("updatePlayerNames"), replaceOnce({
+      fn: "updatePlayerNames",
+      find:    "20 0b 0e 04 02 00 00 01 00 0b 20 0b",
+      replace: "20 0b 0e 04 00 00 00 01 00 0b 20 0b",
+    }));
+    edits.set(slot("drawOverheadNames"), (body) => patchNameplateText(patchNameplateColor(body), functions.dvarGetString[0]));
+  }
   if (role && functions.scoreBarColor) edits.set(slot("scoreBarColor"), fifthPlayerScoreColor);
   for (const patch of build.bytePatches) {
     if (!patch.role || patch.role === role) edits.set(slot(patch.fn), replaceOnce(patch));

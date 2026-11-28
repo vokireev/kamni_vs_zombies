@@ -33,3 +33,26 @@ export function patchNameplateColor(body) {
   out.set(body.subarray(at), at + code.length);
   return out;
 }
+
+// In the pinned renderer local 0 is the selected name and local 5 is its engine slot.
+// Replace the string before it is measured. The same pointer is then passed to the text draw call.
+export function patchNameplateText(body, getString) {
+  const anchor = hex("20 08 10 e7 05 21 04 20 03 fd 0c"); // R_TextHeight(font), overwriting local 4
+  const matches = [];
+  for (let i = 0; i <= body.length - anchor.length; i += 1) {
+    if (anchor.every((byte, k) => body[i + k] === byte)) matches.push(i);
+  }
+  if (matches.length !== 1) throw new Error(`nameplate text: anchor found ${matches.length} times`);
+  const code = [
+    // Reserve an aligned temporary frame for the five-byte C string "knm0" through "knm4".
+    ...op.get(3), ...op.i32(16), op.i32Sub, ...op.tee(4), op.globalSet, 0,
+    ...op.get(4), ...op.i32(0x306d6e6b), ...op.get(5), ...op.i32(24), 0x74, op.i32Add, 0x36, 2, 0,
+    ...op.get(4), ...op.i32(0), 0x3a, 0, 4,
+    ...op.get(4), ...op.call(getString), ...op.set(4),
+    ...op.get(3), op.globalSet, 0,
+    // Until the host has identified this slot, keep the engine's own label.
+    ...op.get(4), 0x2d, 0, 0, ...op.if, ...op.get(4), ...op.set(0), op.end,
+  ];
+  const at = matches[0];
+  return Uint8Array.from([...body.subarray(0, at), ...code, ...body.subarray(at)]);
+}

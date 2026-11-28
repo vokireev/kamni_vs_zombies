@@ -156,6 +156,8 @@
       // Functions the patcher edits or calls. The name is checked against the wasm name section before touching
       // anything, so a wrong index fails loudly instead of corrupting the engine.
       functions: {
+        updatePlayerNames: [6570, "CG_UpdatePlayerNamesInternal(int)"],
+        dvarGetString: [236, "Dvar_GetString(char const*)"],
         drawOverheadNames: [4416, "CG_DrawOverheadNames(int, centity_s const*, float, int)"],
         scoreBarColor: [4386, "CG_ScoreBarZombieColor(char const*, int, float*)"],
         svFrame: [3646, "__wrap__Z8SV_Frameii"],
@@ -1743,6 +1745,54 @@
     out.set(body.subarray(at), at + code.length);
     return out;
   }
+  function patchNameplateText(body, getString) {
+    const anchor = hex("20 08 10 e7 05 21 04 20 03 fd 0c");
+    const matches = [];
+    for (let i = 0; i <= body.length - anchor.length; i += 1) {
+      if (anchor.every((byte, k) => body[i + k] === byte)) matches.push(i);
+    }
+    if (matches.length !== 1) throw new Error(`nameplate text: anchor found ${matches.length} times`);
+    const code = [
+      // Reserve an aligned temporary frame for the five-byte C string "knm0" through "knm4".
+      ...op.get(3),
+      ...op.i32(16),
+      op.i32Sub,
+      ...op.tee(4),
+      op.globalSet,
+      0,
+      ...op.get(4),
+      ...op.i32(812478059),
+      ...op.get(5),
+      ...op.i32(24),
+      116,
+      op.i32Add,
+      54,
+      2,
+      0,
+      ...op.get(4),
+      ...op.i32(0),
+      58,
+      0,
+      4,
+      ...op.get(4),
+      ...op.call(getString),
+      ...op.set(4),
+      ...op.get(3),
+      op.globalSet,
+      0,
+      // Until the host has identified this slot, keep the engine's own label.
+      ...op.get(4),
+      45,
+      0,
+      0,
+      ...op.if,
+      ...op.get(4),
+      ...op.set(0),
+      op.end
+    ];
+    const at = matches[0];
+    return Uint8Array.from([...body.subarray(0, at), ...code, ...body.subarray(at)]);
+  }
 
   // src/engine/patch.js
   function serverFrameHook(build, scratch) {
@@ -1898,7 +1948,14 @@
       // solo never runs into: leave the attachment as it was instead.
       [slot("cachedTagUpdate"), dropCalls(functions.comError[0], 3, 2)]
     ]);
-    if (role && functions.drawOverheadNames) edits.set(slot("drawOverheadNames"), patchNameplateColor);
+    if (role && functions.drawOverheadNames) {
+      edits.set(slot("updatePlayerNames"), replaceOnce({
+        fn: "updatePlayerNames",
+        find: "20 0b 0e 04 02 00 00 01 00 0b 20 0b",
+        replace: "20 0b 0e 04 00 00 00 01 00 0b 20 0b"
+      }));
+      edits.set(slot("drawOverheadNames"), (body) => patchNameplateText(patchNameplateColor(body), functions.dvarGetString[0]));
+    }
     if (role && functions.scoreBarColor) edits.set(slot("scoreBarColor"), fifthPlayerScoreColor);
     for (const patch of build.bytePatches) {
       if (!patch.role || patch.role === role) edits.set(slot(patch.fn), replaceOnce(patch));
@@ -1913,12 +1970,13 @@
     const screen2 = screen();
     const playing = screen2 === "playing";
     const [hostStatus, hostTone] = playing ? ["ingame", "ok"] : screen2 === "ready" ? ["lobby", "ok"] : session.engine || screen2 === "loading" || screen2 === "download" ? ["loading", "wait"] : ["picking", "wait"];
-    const players = [{ n: 1, name: session.name, host: true, status: hostStatus, tone: hostTone, ping: null }];
+    const players = [{ n: 1, slot: session.hostSlot ?? null, name: session.name, host: true, status: hostStatus, tone: hostTone, ping: null }];
     const rtts = session.stats?.rtts ?? {};
     for (let seat = 1; seat <= MAX_GUESTS; seat += 1) {
       const g = session.guests.get(seat);
       const [status, tone] = guestStatus(session, g, seat, playing);
-      players.push({ n: seat + 1, name: status === "free" ? "" : cleanName(g?.state?.name), status, tone, ping: g?.present ? roundPing(rtts[seat]) : null });
+      const slot = g?.present && g.slot?.state >= SLOT.connected ? g.slot.slot : null;
+      players.push({ n: seat + 1, slot, name: status === "free" ? "" : cleanName(g?.state?.name), status, tone, ping: g?.present ? roundPing(rtts[seat]) : null });
     }
     return { t: "lobby", players, slug: MAP_SLUGS[session.zone ?? currentZone()] ?? null, horde: currentHorde(), playing };
   }
@@ -1934,16 +1992,32 @@
     return ["loading", "wait"];
   }
   function broadcastLobby(session) {
+    const lobby = hostRoster(session);
+    syncNameplates(session, lobby.players);
     if (!session.peer) {
       session.sentLobby = null;
       return;
     }
-    const lobby = hostRoster(session);
     const key = JSON.stringify(lobby);
     if (key === session.sentLobby && Date.now() - (session.sentLobbyAt ?? 0) <= 5e3) return;
     session.sentLobby = key;
     session.sentLobbyAt = Date.now();
     send(session, lobby);
+  }
+  function syncNameplates(session, players) {
+    if (!session.engine || !session.build?.functions.drawOverheadNames) return;
+    const names = Array(MAX_GUESTS + 1).fill("");
+    for (const player of (players ?? []).slice(0, names.length)) {
+      if (!Number.isInteger(player?.slot) || player.slot < 0 || player.slot >= names.length) continue;
+      if (!Number.isInteger(player.n) || player.n < 1 || player.n > names.length) continue;
+      names[player.slot] = cleanName(player.name) || `Player ${player.n}`;
+    }
+    const previous = session.nameplateNames ?? [];
+    const commands = [];
+    for (const [slot, name] of names.entries()) {
+      if (name !== (previous[slot] ?? "")) commands.push(`set knm${slot} "${name}"`);
+    }
+    if (commands.length && session.engine.command(commands.join("\n"))) session.nameplateNames = names;
   }
   function guestRoster(session) {
     let players = Array.isArray(session.lobby?.players) ? session.lobby.players.slice(0, MAX_GUESTS + 1) : [];
@@ -2011,6 +2085,7 @@
     const now = Date.now();
     const ready = Boolean(engine) && (screen2 === "ready" || screen2 === "playing");
     const slots = engine && session.queues ? engine.serverSlots() : [];
+    session.hostSlot = slots.find((s) => s.loopback && s.port === 0 && s.state >= SLOT.connected)?.slot ?? null;
     for (let seat = 1; seat <= MAX_GUESTS; seat += 1) {
       const port = session.queues?.seats[seat]?.port;
       const slot = port ? slots.find((s) => s.loopback && s.port === port) ?? null : null;
@@ -2181,6 +2256,9 @@
             if (!session.mode || !session.patched) return original.call(this, args);
             return (async () => {
               try {
+                if (session.build.functions.drawOverheadNames) {
+                  insertBeforeDevmap(args, ["+set", "cg_drawFriendlyNames", "1", "+set", "team_indicator", "1"]);
+                }
                 if (session.mode === "host") prepareHost(session, Module, args);
                 else await prepareGuest(session, Module, args);
               } catch (error) {
@@ -3308,7 +3386,10 @@ button.act.tiny { padding: 5px 6px; font-size: 11.5px; font-weight: 600; }
   function tick(session) {
     try {
       if (session.mode === "host") hostTick(session);
-      else if (session.mode === "guest") guestTick(session);
+      else if (session.mode === "guest") {
+        guestTick(session);
+        if (session.phase === "connected") syncNameplates(session, session.peer ? session.lobby?.players : []);
+      }
       if (session.mode) reportHidden(session);
       funTick(session);
     } catch (error) {
