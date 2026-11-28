@@ -136,6 +136,7 @@ export const BUILDS = {
       updatePlayerNames: [6570, "CG_UpdatePlayerNamesInternal(int)"],
       dvarGetString: [236, "Dvar_GetString(char const*)"],
       drawOverheadNames: [4416, "CG_DrawOverheadNames(int, centity_s const*, float, int)"],
+      itemPaint: [5950, "Item_Paint(int, UiContext*, itemDef_s*)"],
       scoreBarColor: [4386, "CG_ScoreBarZombieColor(char const*, int, float*)"],
       svFrame: [3646, "__wrap__Z8SV_Frameii"],
       netGetLoopPacket: [4026, "NET_GetLoopPacket(netsrc_t, netadr_t*, msg_t*)"],
@@ -172,7 +173,9 @@ export const BUILDS = {
 
     // Three unused, zero-filled words in the engine's static data, used as mailboxes between the page and the engine
     // threads: a pending console command (char*), a "hold the local server" flag, and the extra inbound ring index.
-    mailbox: { command: 148263172, freeze: 148263176, inboundRing: 148263180 },
+    // __wasm_init_memory starts static data at 1024. This aligned low word holds zero
+    // until the host roster identifies the viewer, then the engine slot plus one.
+    mailbox: { command: 148263172, freeze: 148263176, inboundRing: 148263180, scoreViewer: 1008 },
 
     // The engine's two loopback queues (index 0: server to local client, 1: clients to server). Each holds 16 slots of
     // { data[1264], length, port } followed by its read and write counters. When the server sends to loopback port P

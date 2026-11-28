@@ -42,8 +42,7 @@ export class EngineMemory {
 
   /** The mailboxes must start empty; anything else means this is not the memory layout we expect. */
   mailboxesIdle() {
-    const { command, freeze, inboundRing } = this.build.mailbox;
-    return this.int(command) === 0 && this.int(freeze) === 0 && this.int(inboundRing) === 0;
+    return Object.values(this.build.mailbox).every((address) => this.int(address) === 0);
   }
 
   /** Hands a console command to the server thread. False while the previous command has not been picked up yet. */

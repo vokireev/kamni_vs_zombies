@@ -159,6 +159,7 @@
         updatePlayerNames: [6570, "CG_UpdatePlayerNamesInternal(int)"],
         dvarGetString: [236, "Dvar_GetString(char const*)"],
         drawOverheadNames: [4416, "CG_DrawOverheadNames(int, centity_s const*, float, int)"],
+        itemPaint: [5950, "Item_Paint(int, UiContext*, itemDef_s*)"],
         scoreBarColor: [4386, "CG_ScoreBarZombieColor(char const*, int, float*)"],
         svFrame: [3646, "__wrap__Z8SV_Frameii"],
         netGetLoopPacket: [4026, "NET_GetLoopPacket(netsrc_t, netadr_t*, msg_t*)"],
@@ -193,7 +194,9 @@
       ],
       // Three unused, zero-filled words in the engine's static data, used as mailboxes between the page and the engine
       // threads: a pending console command (char*), a "hold the local server" flag, and the extra inbound ring index.
-      mailbox: { command: 148263172, freeze: 148263176, inboundRing: 148263180 },
+      // __wasm_init_memory starts static data at 1024. This aligned low word holds zero
+      // until the host roster identifies the viewer, then the engine slot plus one.
+      mailbox: { command: 148263172, freeze: 148263176, inboundRing: 148263180, scoreViewer: 1008 },
       // The engine's two loopback queues (index 0: server to local client, 1: clients to server). Each holds 16 slots of
       // { data[1264], length, port } followed by its read and write counters. When the server sends to loopback port P
       // it writes into queue P without a bounds check, which is what lets extra queues live elsewhere in memory.
@@ -632,8 +635,7 @@
     }
     /** The mailboxes must start empty; anything else means this is not the memory layout we expect. */
     mailboxesIdle() {
-      const { command, freeze, inboundRing } = this.build.mailbox;
-      return this.int(command) === 0 && this.int(freeze) === 0 && this.int(inboundRing) === 0;
+      return Object.values(this.build.mailbox).every((address) => this.int(address) === 0);
     }
     /** Hands a console command to the server thread. False while the previous command has not been picked up yet. */
     command(text) {
@@ -1193,6 +1195,7 @@
         session.peer = Boolean(message.present);
         if (session.peer) introduce(session);
         else {
+          session.lobby = null;
           session.hostLeftAt = Date.now();
           session.remotePause = false;
         }
@@ -1892,8 +1895,8 @@
   };
   var replaceOnce = ({ fn, find, replace }) => (body) => {
     const from = hex(find);
-    const to = hex(replace);
-    if (from.length !== to.length) throw new Error(`${fn}: replacement changes the length`);
+    const to = typeof replace === "string" ? hex(replace) : replace;
+    if (typeof replace === "string" && from.length !== to.length) throw new Error(`${fn}: replacement changes the length`);
     let at = -1;
     let found = 0;
     for (let i = 0; i + from.length <= body.length; i += 1) {
@@ -1903,9 +1906,7 @@
       }
     }
     if (found !== 1) throw new Error(`${fn}: pattern found ${found} times, expected once`);
-    const out = Uint8Array.from(body);
-    out.set(to, at);
-    return out;
+    return Uint8Array.from([...body.subarray(0, at), ...to, ...body.subarray(at + from.length)]);
   };
   function fifthPlayerScoreColor(body) {
     const rgba = new Float32Array([...FIFTH_PLAYER_RGB, 1]);
@@ -1956,6 +1957,20 @@
       }));
       edits.set(slot("drawOverheadNames"), (body) => patchNameplateText(patchNameplateColor(body), functions.dvarGetString[0]));
     }
+    if (role && functions.itemPaint) {
+      edits.set(slot("itemPaint"), replaceOnce({
+        fn: "Item_Paint money HUD",
+        find: "20 12 28 02 00 21 02 41 e8 b8 de 05",
+        replace: [
+          ...op.i32(build.mailbox.scoreViewer),
+          ...op.atomicLoad,
+          ...op.i32(1),
+          op.i32Sub,
+          ...op.set(2),
+          ...hex("41 e8 b8 de 05")
+        ]
+      }));
+    }
     if (role && functions.scoreBarColor) edits.set(slot("scoreBarColor"), fifthPlayerScoreColor);
     for (const patch of build.bytePatches) {
       if (!patch.role || patch.role === role) edits.set(slot(patch.fn), replaceOnce(patch));
@@ -1993,7 +2008,7 @@
   }
   function broadcastLobby(session) {
     const lobby = hostRoster(session);
-    syncNameplates(session, lobby.players);
+    syncPlayerHud(session, lobby.players);
     if (!session.peer) {
       session.sentLobby = null;
       return;
@@ -2004,14 +2019,19 @@
     session.sentLobbyAt = Date.now();
     send(session, lobby);
   }
-  function syncNameplates(session, players) {
+  function syncPlayerHud(session, players) {
     if (!session.engine || !session.build?.functions.drawOverheadNames) return;
     const names = Array(MAX_GUESTS + 1).fill("");
+    const viewerRow = session.mode === "host" ? 1 : validSeat(session.seat) ? session.seat + 1 : null;
+    let viewer = 0;
     for (const player of (players ?? []).slice(0, names.length)) {
       if (!Number.isInteger(player?.slot) || player.slot < 0 || player.slot >= names.length) continue;
       if (!Number.isInteger(player.n) || player.n < 1 || player.n > names.length) continue;
+      if (player.n === viewerRow) viewer = player.slot + 1;
       names[player.slot] = cleanName(player.name) || `Player ${player.n}`;
     }
+    const viewerAddress = session.build.mailbox.scoreViewer;
+    if (viewerAddress) session.engine.setInt(viewerAddress, viewer);
     const previous = session.nameplateNames ?? [];
     const commands = [];
     for (const [slot, name] of names.entries()) {
@@ -3388,7 +3408,8 @@ button.act.tiny { padding: 5px 6px; font-size: 11.5px; font-weight: 600; }
       if (session.mode === "host") hostTick(session);
       else if (session.mode === "guest") {
         guestTick(session);
-        if (session.phase === "connected") syncNameplates(session, session.peer ? session.lobby?.players : []);
+        const roster = session.phase === "connected" && session.peer ? session.lobby?.players : [];
+        syncPlayerHud(session, roster);
       }
       if (session.mode) reportHidden(session);
       funTick(session);

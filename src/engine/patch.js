@@ -102,11 +102,11 @@ const dropCalls = (callee, args, expected) => (body) => {
   return out;
 };
 
-/** Same-length replacement that must match exactly once. */
+/** Rewrite one verified instruction sequence; rewriteFunctions updates the enclosing body length. */
 const replaceOnce = ({ fn, find, replace }) => (body) => {
   const from = hex(find);
-  const to = hex(replace);
-  if (from.length !== to.length) throw new Error(`${fn}: replacement changes the length`);
+  const to = typeof replace === "string" ? hex(replace) : replace;
+  if (typeof replace === "string" && from.length !== to.length) throw new Error(`${fn}: replacement changes the length`);
   let at = -1;
   let found = 0;
   for (let i = 0; i + from.length <= body.length; i += 1) {
@@ -116,9 +116,7 @@ const replaceOnce = ({ fn, find, replace }) => (body) => {
     }
   }
   if (found !== 1) throw new Error(`${fn}: pattern found ${found} times, expected once`);
-  const out = Uint8Array.from(body);
-  out.set(to, at);
-  return out;
+  return Uint8Array.from([...body.subarray(0, at), ...to, ...body.subarray(at + from.length)]);
 };
 
 // The stock lookup only has cases 0..3 and falls back to white. Its third argument
@@ -167,6 +165,16 @@ export function patchEngine(input, build, role = null) {
       replace: "20 0b 0e 04 00 00 00 01 00 0b 20 0b",
     }));
     edits.set(slot("drawOverheadNames"), (body) => patchNameplateText(patchNameplateColor(body), functions.dvarGetString[0]));
+  }
+  if (role && functions.itemPaint) {
+    // Ownerdraw 288 (the right-hand money HUD). This load supplies the viewer id for
+    // the existing row comparison that controls font scale, bar width and opacity.
+    edits.set(slot("itemPaint"), replaceOnce({
+      fn: "Item_Paint money HUD",
+      find: "20 12 28 02 00 21 02 41 e8 b8 de 05",
+      replace: [...op.i32(build.mailbox.scoreViewer), ...op.atomicLoad, ...op.i32(1), op.i32Sub,
+        ...op.set(2), ...hex("41 e8 b8 de 05")],
+    }));
   }
   if (role && functions.scoreBarColor) edits.set(slot("scoreBarColor"), fifthPlayerScoreColor);
   for (const patch of build.bytePatches) {

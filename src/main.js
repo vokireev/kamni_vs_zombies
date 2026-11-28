@@ -7,7 +7,7 @@ import { startPump } from "./net/pump.js";
 import { guestTick, moveToHost } from "./session/guest.js";
 import { holdStart, hookMain, hookWasm } from "./session/hooks.js";
 import { hostTick } from "./session/host.js";
-import { syncNameplates } from "./session/lobby.js";
+import { syncPlayerHud } from "./session/lobby.js";
 import { onControl } from "./session/messages.js";
 import { createSession } from "./session/session.js";
 import { Card } from "./ui/card.js";
@@ -82,7 +82,8 @@ function tick(session) {
     if (session.mode === "host") hostTick(session);
     else if (session.mode === "guest") {
       guestTick(session);
-      if (session.phase === "connected") syncNameplates(session, session.peer ? session.lobby?.players : []);
+      const roster = session.phase === "connected" && session.peer ? session.lobby?.players : [];
+      syncPlayerHud(session, roster);
     }
     if (session.mode) reportHidden(session);
     funTick(session);

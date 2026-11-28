@@ -46,7 +46,7 @@ function guestStatus(session, g, seat, playing) {
 /** Host: sends the lobby to every guest when it changes, and every 5 s regardless. */
 export function broadcastLobby(session) {
   const lobby = hostRoster(session);
-  syncNameplates(session, lobby.players);
+  syncPlayerHud(session, lobby.players);
   if (!session.peer) {
     session.sentLobby = null;
     return;
@@ -58,15 +58,20 @@ export function broadcastLobby(session) {
   send(session, lobby);
 }
 
-/** Mirror changes to the five local renderer dvars. A busy command mailbox is retried next tick. */
-export function syncNameplates(session, players) {
+/** Publish the viewer slot and mirror the lobby names to this browser's HUD. */
+export function syncPlayerHud(session, players) {
   if (!session.engine || !session.build?.functions.drawOverheadNames) return;
   const names = Array(MAX_GUESTS + 1).fill("");
+  const viewerRow = session.mode === "host" ? 1 : validSeat(session.seat) ? session.seat + 1 : null;
+  let viewer = 0;
   for (const player of (players ?? []).slice(0, names.length)) {
     if (!Number.isInteger(player?.slot) || player.slot < 0 || player.slot >= names.length) continue;
     if (!Number.isInteger(player.n) || player.n < 1 || player.n > names.length) continue;
+    if (player.n === viewerRow) viewer = player.slot + 1;
     names[player.slot] = cleanName(player.name) || `Player ${player.n}`;
   }
+  const viewerAddress = session.build.mailbox.scoreViewer;
+  if (viewerAddress) session.engine.setInt(viewerAddress, viewer);
   const previous = session.nameplateNames ?? [];
   const commands = [];
   for (const [slot, name] of names.entries()) {

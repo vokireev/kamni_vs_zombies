@@ -47,6 +47,7 @@ function onGuestMessage(session, message) {
       session.peer = Boolean(message.present);
       if (session.peer) introduce(session);
       else {
+        session.lobby = null;
         session.hostLeftAt = Date.now();
         session.remotePause = false;
       }
