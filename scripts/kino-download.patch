@@ -1,0 +1,13 @@
+--- a/web/download-worker.js
++++ b/web/download-worker.js
+@@ -399,7 +399,9 @@
+           if (!response.ok) throw new Error(`${entry.path}: HTTP ${response.status}`);
+           if (offset && response.status === 200) { classDone -= offset; offset = 0; access.truncate(0); hasher = new StreamingSHA256(); }
+           if (response.status === 206 && response.headers.get('Content-Range') !== `bytes ${offset}-${entry.size - 1}/${entry.size}`) throw new Error('Invalid resume response');
+-          if (Number(response.headers.get('Content-Length')) !== entry.size - offset) throw new Error('Invalid download length');
++          // A compressed HTTP response reports its wire size. The reader below validates decoded bytes and SHA-256.
++          if (!response.headers.has('Content-Encoding') && Number(response.headers.get('Content-Length')) !== entry.size - offset)
++            throw new Error(`Invalid download length for ${entry.path}: got ${response.headers.get('Content-Length')}, expected ${entry.size-offset}`);
+           await pump(response, entry.size);
+           if (offset !== entry.size) throw new Error('Truncated download');
+         }

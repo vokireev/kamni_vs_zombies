@@ -12,7 +12,7 @@ import { createSession } from "./session/session.js";
 import { Card } from "./ui/card.js";
 import { LANG, T } from "./ui/strings.js";
 import { view } from "./ui/view.js";
-import { DEFAULT_RELAY, inviteLink, normalizeRelay } from "./util/relay.js";
+import { DEFAULT_RELAY, inviteLink, normalizeRelay, watchInviteOrigin } from "./util/relay.js";
 import { createFun, funActions, funTick, watchConsole } from "./fun/fun.js";
 import { cleanName, guestIdFor, saveSetting } from "./util/settings.js";
 import { checkForUpdate, RELAY_GUIDE } from "./util/updates.js";
@@ -27,6 +27,7 @@ function start() {
   followMovedSite();
   paramsFromHash();
   const session = createSession();
+  watchInviteOrigin(session);
   window.__bo1Coop = session;
   session.fun = createFun();
   watchConsole(session);

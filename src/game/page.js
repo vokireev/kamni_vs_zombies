@@ -2,8 +2,8 @@
 // arguments it starts the engine with.
 
 // The game lives under /bsz/ since 2026-10-18; it was /bo1z/ before, which now serves an empty page.
-export const BASE = "/bsz/";
-const MOVED_FROM = ["/bo1z/"];
+export const BASE = "/bo1z/";
+const MOVED_FROM = ["/bsz/"];
 
 /** Engine map name -> vel.gg URL slug. */
 export const MAP_SLUGS = {

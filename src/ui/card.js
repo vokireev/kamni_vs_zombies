@@ -1,9 +1,9 @@
 // The card in the page's top-right corner. It renders a plain view model (see view.js) into a closed shadow root and
 // turns clicks on [data-act] elements into handler calls; it knows nothing about the game itself.
+import { PLAYER_COLORS } from "../game/player-colors.js";
 import { STYLE } from "./styles.js";
 
-// BO1 zombies scoreboard colours for players 1 to 4.
-export const PLAYER_COLORS = ["#f2efe9", "#5aa8ff", "#f4c542", "#63d471"];
+export { PLAYER_COLORS };
 
 export class Card {
   constructor(handlers) {

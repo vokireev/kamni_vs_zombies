@@ -1,5 +1,10 @@
-node_modules/
+node_modules
 .wrangler/
 dist/
 *.log
 .DS_Store
+
+/web/
+/original/
+/runtime/
+__pycache__/

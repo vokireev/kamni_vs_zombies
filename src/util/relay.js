@@ -3,7 +3,25 @@
 import { landingUrl } from "../game/page.js";
 import { readSetting } from "./settings.js";
 
-export const DEFAULT_RELAY = "https://bo1z-coop-4p-relay.allanlotta.workers.dev";
+export const SHARED_RELAY = "https://bo1z-coop-4p-relay.allanlotta.workers.dev";
+const LOCAL_RELAY = "http://127.0.0.1:18787";
+export const DEFAULT_RELAY = globalThis.location?.protocol === "https:" ? location.origin : LOCAL_RELAY;
+
+/** The online launcher publishes its current address for a host playing on this Mac. */
+export function watchInviteOrigin(session) {
+  if (session.mode !== "host" || !isLoopback(location.href) || session.relay !== LOCAL_RELAY) return;
+  const refresh = async () => {
+    try {
+      const response = await fetch("/bo1z/online-origin.txt", { cache: "no-store" });
+      session.inviteOrigin = response.ok ? normalizeRelay(await response.text()) : "";
+    } catch {
+      session.inviteOrigin = "";
+    }
+  };
+  refresh();
+  window.addEventListener("focus", refresh);
+  setInterval(refresh, 15000);
+}
 
 /** "https://host" for a usable relay address, "" otherwise. */
 export function normalizeRelay(text) {
@@ -31,6 +49,7 @@ export function pickRelay(override) {
 
 /** The link guests open. A custom relay travels with it, so guests can switch to it with one click. */
 export function inviteLink(session) {
+  if (session.inviteOrigin) return session.inviteOrigin + landingUrl(`coop=join&coopRoom=${session.room}`);
   const relay = session.relay !== DEFAULT_RELAY && !session.relayParam ? `&relay=${encodeURIComponent(session.relay)}` : "";
   return `${location.origin}${landingUrl(`coop=join&coopRoom=${session.room}${session.relayParam}${relay}`)}`;
 }

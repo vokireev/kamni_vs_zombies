@@ -5,7 +5,7 @@ import { currentHorde, currentSlug, currentZone, MAP_NAMES, MAP_SLUGS, screen as
 import { AIM_SPEEDS } from "../input/gamepad.js";
 import { guestRoster, hostRoster } from "../session/lobby.js";
 import { validSeat } from "../session/session.js";
-import { DEFAULT_RELAY } from "../util/relay.js";
+import { SHARED_RELAY, isLoopback } from "../util/relay.js";
 import { cleanName } from "../util/settings.js";
 import { T } from "./strings.js";
 import { funAvailable, funSection } from "../fun/fun.js";
@@ -215,10 +215,10 @@ function controllerBlocks(session) {
 }
 
 function relayBlocks(session) {
-  const custom = session.relay !== DEFAULT_RELAY;
+  const custom = session.relay !== SHARED_RELAY;
   const blocks = [{ kind: "kv", items: [[T.relay, custom ? T.relayCustom(new URL(session.relay).hostname) : T.relayDefault]] }];
   if (!custom) blocks.push({ kind: "text", cls: "muted small", text: T.relayNote });
-  if (session.usage) {
+  if (session.usage && !isLoopback(session.relay)) {
     const resets = new Date(session.usage.resetsAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     const label = session.usage.fraction >= 1 ? T.usedUp(resets) : T.usage(Math.round(session.usage.fraction * 100), resets);
     blocks.push({ kind: "meter", fraction: session.usage.fraction, label });
@@ -236,5 +236,5 @@ function relayBlocks(session) {
 }
 
 /** On the shared default relay, and not already told it ran out. */
-const onSharedRelay = (session) => session.relay === DEFAULT_RELAY && !session.overQuota;
+const onSharedRelay = (session) => session.relay === SHARED_RELAY && !session.overQuota;
 const relayButtons = () => [{ act: "openRelayGuide", label: T.relayGuide }, { act: "editRelayNow", label: T.relayHaveOne, style: "ghost" }];

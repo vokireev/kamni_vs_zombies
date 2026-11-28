@@ -40,8 +40,12 @@ export function prepareHost(session, Module, args) {
   // Revive works as in solo) and starts the round before the guests are in. kisak_coop_players 1 is vel.gg's fallback
   // count; the start itself waits on KB_CoopWait (see coopWait), bit 0 standing for the host's start click.
   insertBeforeDevmap(args, ["+set", "kisak_web_coop", "1", "+set", "kisak_coop_players", "1"]);
-  coopWait(session, 1);
   session.zone = devmapZone(args);
+  session.localKinoWait = !Module._KB_CoopWait && session.zone === "zombie_theater";
+  if (session.localKinoWait) {
+    insertBeforeDevmap(args, ["+set", "kino_local_coop", "1", "+set", "kino_lobby_wait", "1"]);
+  }
+  coopWait(session, 1);
   session.gameSettings = gameSettings(args);
 
   const ports = Object.fromEntries(Object.entries(queues.seats).map(([seat, q]) => [seat, q.port]));
@@ -115,8 +119,11 @@ export function hostTick(session) {
 /** The level script's start barrier (vel.gg's KB_CoopWait): holds while any bit of the mask is set. */
 function coopWait(session, mask) {
   const wait = session.engine?.Module._KB_CoopWait;
-  if (!wait || session.coopWaitMask === mask) return;
-  wait(mask);
+  if (session.coopWaitMask === mask) return;
+  if (wait) wait(mask);
+  else if (session.localKinoWait) {
+    if (mask === 0 && !session.engine.command("set kino_lobby_wait 0")) return;
+  } else return;
   session.coopWaitMask = mask;
   session.note(mask ? "level start held for the host's click" : "level start released");
 }

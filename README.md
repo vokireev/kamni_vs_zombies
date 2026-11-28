@@ -1,3 +1,40 @@
+# Камни против зомби
+
+Пять игроков на Kino der Toten в браузере. Один игрок ведёт матч и считает зомби, остальные четверо подключаются через relay. Пятый игрок отмечен фиолетовым. Это форк [BO1 Zombies Co-op](https://github.com/AllanLotta/bo1-zombies-coop) на [этой ревизии](https://github.com/AllanLotta/bo1-zombies-coop/commit/7b5e76809182d9f800d806ceb239c40aa23a69fa).
+
+## Запуск на домашнем компьютере
+
+Понадобятся Git, Node.js 24 с npm, Python 3.9+ и Chrome. В Windows вместо `python3` можно использовать `py -3`.
+
+```sh
+git clone https://github.com/vokireev/kamni_vs_zombies.git
+cd kamni_vs_zombies
+npm ci
+python3 prepare-kino.py
+```
+
+Подготовка один раз загружает около 1 ГБ из [закреплённой версии игры](https://github.com/UMMMM-GUYSSS/Call-of-Duty-Black-Ops-Zombies/tree/8c4d40ad6034dd8df42f383a757b602f900cdf9b), проверяет файлы и применяет правки Kino. Код кооператива уже собран. Если меняете его, выполните `npm run build` перед подготовкой.
+
+В одном терминале запустите `npm run kino:site`, во втором из той же папки — `npm run kino:relay`. Откройте <http://127.0.0.1:20101/bo1z/kino> в Chrome. Обе службы слушают только локальный интерфейс. Для остановки нажмите Ctrl+C в каждом терминале.
+
+## Приглашение через интернет
+
+На личной машине с публичным IP и доменом поднимите оба процесса и укажите свой публичный адрес в отдельном текстовом файле, например `origin.txt` в папке `runtime`. Файл должен содержать одну строку вида `https://kino.example.com` без завершающего слеша.
+
+Запустите `node online-gateway.mjs /полный/путь/к/runtime/origin.txt`. В Windows также подойдёт полный путь с буквой диска. Направьте HTTPS и WebSocket с этого домена на `127.0.0.1:20102`, сохранив входящий заголовок Host. Например, для Caddy на той же машине подойдёт такой Caddyfile:
+
+```caddyfile
+kino.example.com {
+    reverse_proxy 127.0.0.1:20102
+}
+```
+
+Укажите в DNS адрес личного сервера. При домашнем роутере перенаправьте TCP 80 и 443 на него. Ведущий открывает публичный сайт в Chrome, нажимает **Host a game → Copy link** и выбирает Kino. Друзья открывают приглашение в браузере. Дождитесь статуса **Ready** и щёлкните по игре у ведущего.
+
+Игровые файлы взяты из указанной выше сборки. Локальный HTTP-сервер основан на [bo1z-coop-mod](https://github.com/niclom12/bo1z-coop-mod). Ниже сохранена документация исходного расширения для четырёх игроков.
+
+---
+
 <div align="center">
 
 <img src="extension/icons/icon128.png" width="96" alt="">

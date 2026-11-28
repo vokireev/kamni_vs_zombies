@@ -1,4 +1,4 @@
-// Relay routing against a running relay: host, three guests, a fourth refused, packets and messages routed per seat,
+// Relay routing against a running relay: host, four guests, a fifth refused, packets and messages routed per seat,
 // seats kept on reload and reused when freed.
 //   npm run relay:dev, then: node test/relay.test.mjs [relay URL]
 import assert from "node:assert/strict";
@@ -33,7 +33,7 @@ await host.ready;
 const hw = await host.take((m) => m.t === "welcome");
 assert.deepEqual(hw.guests, []);
 
-const ids = [createGuestId(), createGuestId(), createGuestId()];
+const ids = Array.from({ length: 4 }, () => createGuestId());
 const g = [];
 for (const id of ids) {
   const c = client("guest", id);
@@ -45,30 +45,31 @@ for (const id of ids) {
   assert.equal(p.present, true);
   g.push(c);
 }
-assert.deepEqual(g.map((c) => c.seat).sort(), [1, 2, 3]);
-console.log("ok  3 guests seated", g.map((c) => c.seat));
+assert.deepEqual(g.map((c) => c.seat).sort(), [1, 2, 3, 4]);
+console.log("ok  4 guests seated", g.map((c) => c.seat));
 
-const fourth = client("guest", createGuestId());
-await fourth.ready.catch(() => {});
-await fourth.take((m) => m.t === "error" && m.code === "room_full");
+const fifth = client("guest", createGuestId());
+await fifth.ready.catch(() => {});
+await fifth.take((m) => m.t === "error" && m.code === "room_full");
 await wait(200);
-assert.equal(fourth.closed, 4004);
-console.log("ok  4th guest refused (room_full, 4004)");
+assert.equal(fifth.closed, 4004);
+console.log("ok  5th guest refused (room_full, 4004)");
 
 // guest -> host binary is tagged with the seat
-g[1].ws.send(encodePackets([bytes(1, 2, 3), bytes(4)]));
+g[3].ws.send(encodePackets([bytes(1, 2, 3), bytes(4)]));
 await wait(300);
 const fromGuest = decodeSeatPackets(host.bin.pop());
-assert.deepEqual(fromGuest.map((x) => [x.seat, [...x.packet]]), [[g[1].seat, [1, 2, 3]], [g[1].seat, [4]]]);
-console.log("ok  guest packets reach host tagged with seat", g[1].seat);
+assert.deepEqual(fromGuest.map((x) => [x.seat, [...x.packet]]), [[g[3].seat, [1, 2, 3]], [g[3].seat, [4]]]);
+console.log("ok  guest packets reach host tagged with seat", g[3].seat);
 
 // host -> guests binary is split per seat
-host.ws.send(encodeSeatPackets([{ seat: 1, packet: bytes(10) }, { seat: 3, packet: bytes(30, 31) }, { seat: 1, packet: bytes(11) }]));
+host.ws.send(encodeSeatPackets([{ seat: 1, packet: bytes(10) }, { seat: 4, packet: bytes(30, 31) }, { seat: 1, packet: bytes(11) }]));
 await wait(300);
 const bySeat = Object.fromEntries(g.map((c) => [c.seat, c.bin.map((b) => decodePackets(b).map((p) => [...p]))]));
 assert.deepEqual(bySeat[1], [[[10], [11]]]);
 assert.deepEqual(bySeat[2], []);
-assert.deepEqual(bySeat[3], [[[30, 31]]]);
+assert.deepEqual(bySeat[3], []);
+assert.deepEqual(bySeat[4], [[[30, 31]]]);
 console.log("ok  host packets split per seat");
 
 // text: broadcast, directed, stamped
@@ -107,7 +108,7 @@ console.log("ok  freed seat reused", w3.seat);
 
 // host leaving is announced to every guest
 host.ws.close();
-for (const c of [again, g[1], late]) await c.take((m) => m.t === "peer" && m.present === false);
+for (const c of [again, g[1], late, g[3]]) await c.take((m) => m.t === "peer" && m.present === false);
 console.log("ok  host leave announced");
-for (const c of [again, g[1], late]) c.ws.close();
+for (const c of [again, g[1], late, g[3]]) c.ws.close();
 console.log("relay: all passed");

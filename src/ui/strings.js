@@ -3,9 +3,9 @@
 export const LANG = /^pt\b/i.test(navigator.language ?? "") ? "pt" : "en";
 const STRINGS = {
   en: {
-    tagline: "up to 4 players",
+    tagline: "up to 5 players",
     chip: { solo: "Solo", hosting: "Hosting", joining: "Joining", lobby: "Lobby", ingame: "In game", paused: "Paused", offline: "Offline", error: "Error", ended: "Disconnected" },
-    intro: "Play zombies with up to 3 friends. One player hosts, the others join with the invite link. Everyone needs this extension.",
+    intro: "Play zombies with up to 4 friends. One player hosts and the others join with the invite link.",
     host: "Host a game",
     joinLabel: "Join a friend",
     joinPlaceholder: "Room code or invite link",
@@ -108,9 +108,9 @@ const STRINGS = {
     relayHaveOne: "I already have one"
   },
   pt: {
-    tagline: "at\xE9 4 jogadores",
+    tagline: "at\xE9 5 jogadores",
     chip: { solo: "Solo", hosting: "Hospedando", joining: "Entrando", lobby: "Lobby", ingame: "Em jogo", paused: "Pausado", offline: "Offline", error: "Erro", ended: "Desconectado" },
-    intro: "Jogue zombies com at\xE9 3 amigos. Um jogador hospeda e os outros entram pelo link de convite. Todos precisam desta extens\xE3o.",
+    intro: "Jogue zombies com at\xE9 4 amigos. Um jogador hospeda e os outros entram pelo link de convite.",
     host: "Hospedar partida",
     joinLabel: "Entrar na partida de um amigo",
     joinPlaceholder: "C\xF3digo da sala ou link",

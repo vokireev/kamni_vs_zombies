@@ -133,6 +133,8 @@ export const BUILDS = {
     // Functions the patcher edits or calls. The name is checked against the wasm name section before touching
     // anything, so a wrong index fails loudly instead of corrupting the engine.
     functions: {
+      drawOverheadNames: [4416, "CG_DrawOverheadNames(int, centity_s const*, float, int)"],
+      scoreBarColor: [4386, "CG_ScoreBarZombieColor(char const*, int, float*)"],
       svFrame: [3646, "__wrap__Z8SV_Frameii"],
       netGetLoopPacket: [4026, "NET_GetLoopPacket(netsrc_t, netadr_t*, msg_t*)"],
       cbufAddText: [291, "Cbuf_AddText(int, char const*)"],

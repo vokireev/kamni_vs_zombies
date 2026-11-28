@@ -1,5 +1,7 @@
 // Edits applied to the engine's wasm before the page instantiates it. Every edit is tied to a function verified by
 // name, so a different engine build is refused instead of being patched blindly.
+import { FIFTH_PLAYER_RGB } from "../game/player-colors.js";
+import { patchNameplateColor } from "./nameplate-color.js";
 import { functionNames, hex, localsEnd, op, readI32, readU32, encodeU32, readModule, rewriteFunctions } from "./wasm.js";
 
 /**
@@ -119,6 +121,20 @@ const replaceOnce = ({ fn, find, replace }) => (body) => {
   return out;
 };
 
+// The stock lookup only has cases 0..3 and falls back to white. Its third argument
+// is the RGBA output used for both the right-hand score HUD and the full scoreboard.
+function fifthPlayerScoreColor(body) {
+  const rgba = new Float32Array([...FIFTH_PLAYER_RGB, 1]);
+  const { at } = localsEnd(body, 3);
+  return Uint8Array.from([
+    ...body.subarray(0, at),
+    ...op.get(1), ...op.i32(4), op.i32Eq, ...op.if,
+    ...op.get(2), 0xfd, 0x0c, ...new Uint8Array(rgba.buffer), // v128.const
+    0xfd, 0x0b, 2, 0, // v128.store into the supplied float[4]
+    op.return, op.end, ...body.subarray(at),
+  ]);
+}
+
 /**
  * Returns the patched module. `role` ("host", "guest" or null for solo) selects role-specific byte patches.
  * Throws when anything does not match this build exactly.
@@ -142,6 +158,8 @@ export function patchEngine(input, build, role = null) {
     // solo never runs into: leave the attachment as it was instead.
     [slot("cachedTagUpdate"), dropCalls(functions.comError[0], 3, 2)],
   ]);
+  if (role && functions.drawOverheadNames) edits.set(slot("drawOverheadNames"), patchNameplateColor);
+  if (role && functions.scoreBarColor) edits.set(slot("scoreBarColor"), fifthPlayerScoreColor);
   for (const patch of build.bytePatches) {
     if (!patch.role || patch.role === role) edits.set(slot(patch.fn), replaceOnce(patch));
   }

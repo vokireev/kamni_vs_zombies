@@ -8,7 +8,7 @@ export const STYLE = `
 .card { width: 312px; max-height: calc(100vh - 24px); overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
   box-shadow: 0 12px 40px rgba(0,0,0,.55); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .head { display: flex; align-items: center; gap: 10px; padding: 10px 12px; background: linear-gradient(180deg, #1d1a17, var(--bg)); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1; }
-.mark { display: grid; grid-template-columns: 6px 6px; gap: 2px; flex: none; }
+.mark { display: grid; grid-template-columns: repeat(3, 6px); gap: 2px; flex: none; }
 .mark i { width: 6px; height: 6px; border-radius: 1.5px; opacity: .9; }
 .title { flex: 1; min-width: 0; }
 .title b { display: block; font-size: 13px; font-weight: 800; letter-spacing: .16em; text-transform: uppercase; }

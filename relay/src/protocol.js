@@ -3,7 +3,7 @@
 //
 // Connection: wss://<relay>/v1/rooms/<room>?role=host|guest&v=<PROTOCOL_VERSION>[&id=<guest id>]
 //
-// A room has one host and up to MAX_GUESTS guests. Each guest gets a seat (1..MAX_GUESTS = players 2..4); the guest id
+// A room has one host and up to MAX_GUESTS guests. Each guest gets a seat (1..MAX_GUESTS = players 2..5); the guest id
 // is random per browser tab and room, so reloading the page gives back the same seat.
 //
 // Text frames carry JSON objects with a string `t`. The relay itself only sends `welcome`, `peer` and `error`;
@@ -16,10 +16,10 @@
 //   host  <-> relay   kind 2: [u8 1][u8 2][u16 count] then count x ([u8 seat][u16 length][bytes])
 // All integers are little-endian.
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 export const ROLES = Object.freeze(["host", "guest"]);
 export const RELAY_MESSAGE_TYPES = Object.freeze(["welcome", "peer", "error"]);
-export const MAX_GUESTS = 3;
+export const MAX_GUESTS = 4;
 
 export const MAX_TEXT_BYTES = 4096;
 export const MAX_BINARY_BYTES = 65536;
