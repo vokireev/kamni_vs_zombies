@@ -2,22 +2,62 @@
 
 Пять игроков на Kino der Toten в браузере. Один игрок ведёт матч и считает зомби, остальные четверо подключаются через relay. Пятый игрок отмечен фиолетовым. Это форк [BO1 Zombies Co-op](https://github.com/AllanLotta/bo1-zombies-coop) на [этой ревизии](https://github.com/AllanLotta/bo1-zombies-coop/commit/7b5e76809182d9f800d806ceb239c40aa23a69fa).
 
-## Запуск на домашнем компьютере
+## Как играть впятером с домашнего Мака через Cloudflare Tunnel
 
-Понадобятся Git, Node.js 24 с npm, Python 3.9+ и Chrome. В Windows вместо `python3` можно использовать `py -3`.
+Команды выполняет ведущий на личном домашнем Маке. Четверым друзьям понадобится только Chrome и ссылка из **Copy link**. Cloudflare выдаёт временный HTTPS-адрес без белого IP, домена и проброса портов. [Как работает Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
 
-```sh
-git clone https://github.com/vokireev/kamni_vs_zombies.git
-cd kamni_vs_zombies
-npm ci
-python3 prepare-kino.py
-```
+1. **Подготовьте сборку.** Если Kino уже запускается на этом Маке, откройте терминал в папке `kamni_vs_zombies` и выполните:
 
-Подготовка один раз загружает около 1 ГБ из [закреплённой версии игры](https://github.com/UMMMM-GUYSSS/Call-of-Duty-Black-Ops-Zombies/tree/8c4d40ad6034dd8df42f383a757b602f900cdf9b), проверяет файлы и применяет правки Kino. Код кооператива уже собран. Если меняете его, выполните `npm run build` перед подготовкой.
+   ```sh
+   git switch main
+   git pull --ff-only
+   ```
 
-В одном терминале запустите `npm run kino:site`, во втором из той же папки — `npm run kino:relay`. Откройте <http://127.0.0.1:20101/bo1z/kino> в Chrome. Обе службы слушают только локальный интерфейс. Для остановки нажмите Ctrl+C в каждом терминале.
+   Для первой установки понадобятся Git, Node.js 24 с npm, Python 3.9+ и Chrome. Скачайте сборку и подготовьте файлы игры (около 1 ГБ):
 
-## Приглашение через интернет
+   ```sh
+   git clone https://github.com/vokireev/kamni_vs_zombies.git
+   cd kamni_vs_zombies
+   npm ci
+   python3 prepare-kino.py
+   ```
+
+2. **Один раз установите cloudflared** через Homebrew:
+
+   ```sh
+   brew install cloudflared
+   ```
+
+3. **Перед игрой откройте четыре вкладки Терминала** в папке `kamni_vs_zombies`. Выполните по одной команде в первых трёх вкладках и оставьте их открытыми:
+
+   | Вкладка | Что запустить | Команда |
+   |---|---|---|
+   | 1 | Сайт игры | `npm run kino:site` |
+   | 2 | Relay для пяти игроков | `npm run kino:relay` |
+   | 3 | Публичный туннель к игровому шлюзу | `cloudflared tunnel --url http://127.0.0.1:20102` |
+
+4. **Свяжите выданный адрес с игрой.** В четвёртой вкладке выполните блок ниже. Когда появится запрос, скопируйте из вывода третьей вкладки адрес вида `https://несколько-слов.trycloudflare.com`, вставьте его целиком без завершающего слеша и нажмите Enter:
+
+   ```sh
+   {
+     printf 'HTTPS-адрес от cloudflared: '
+     read -r KINO_URL
+     printf '%s\n' "$KINO_URL" > web/online-origin.txt
+     node online-gateway.mjs "$PWD/web/online-origin.txt"
+   }
+   ```
+
+   Шлюз и кнопка **Copy link** читают один и тот же адрес из этого файла. Оставьте четвёртую вкладку открытой.
+
+5. **Создайте комнату и пригласите друзей.** Откройте в Chrome выданный HTTPS-адрес с `/health` в конце. Когда увидите `"ok":true` и `"protocol":4`, замените `/health` на `/bo1z/kino`. Нажмите **Host a game → Copy link**. В приглашении будет ваш адрес `trycloudflare.com` и `#coop=join&coopRoom=…`. Отправьте эту ссылку четверым друзьям, выберите Kino и щёлкните по игре, когда у всех четверых появится **Ready**.
+
+6. **После матча** нажмите Ctrl+C в каждой из четырёх вкладок. В следующий раз повторите шаги 3–5: новый туннель получит новый адрес.
+
+## Локальный запуск для одного игрока
+
+Запустите `npm run kino:site` из папки подготовленной игры и откройте в Chrome <http://127.0.0.1:20101/bo1z/kino>.
+
+## Другой способ подключения через свой домен и публичный IP
 
 На личной машине с публичным IP и доменом поднимите оба процесса и укажите свой публичный адрес в отдельном текстовом файле, например `origin.txt` в папке `runtime`. Файл должен содержать одну строку вида `https://kino.example.com` без завершающего слеша.
 
