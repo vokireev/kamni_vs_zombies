@@ -41,9 +41,10 @@ export function prepareHost(session, Module, args) {
   // count; the start itself waits on KB_CoopWait (see coopWait), bit 0 standing for the host's start click.
   insertBeforeDevmap(args, ["+set", "kisak_web_coop", "1", "+set", "kisak_coop_players", "1"]);
   session.zone = devmapZone(args);
-  session.localKinoWait = !Module._KB_CoopWait && session.zone === "zombie_theater";
-  if (session.localKinoWait) {
-    insertBeforeDevmap(args, ["+set", "kino_local_coop", "1", "+set", "kino_lobby_wait", "1"]);
+  const localCoopMap = ["zombie_theater", "zombie_temple"].includes(session.zone);
+  session.localKinoWait = !Module._KB_CoopWait && localCoopMap;
+  if (localCoopMap) {
+    insertBeforeDevmap(args, ["+set", "kino_local_coop", "1", "+set", "kino_lobby_wait", session.localKinoWait ? "1" : "0"]);
   }
   coopWait(session, 1);
   session.gameSettings = gameSettings(args);

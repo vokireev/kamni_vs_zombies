@@ -159,6 +159,8 @@
         updatePlayerNames: [6570, "CG_UpdatePlayerNamesInternal(int)"],
         dvarGetString: [236, "Dvar_GetString(char const*)"],
         drawOverheadNames: [4416, "CG_DrawOverheadNames(int, centity_s const*, float, int)"],
+        drawScoreboardRows: [3345, "CG_SP_DrawTeamOfClientScore(int, float const*, float, int, float, int*)"],
+        displayName: [4487, "BG_DisplayName(clientInfo_t const*, int)"],
         itemPaint: [5950, "Item_Paint(int, UiContext*, itemDef_s*)"],
         scoreBarColor: [4386, "CG_ScoreBarZombieColor(char const*, int, float*)"],
         svFrame: [3646, "__wrap__Z8SV_Frameii"],
@@ -196,7 +198,7 @@
       // threads: a pending console command (char*), a "hold the local server" flag, and the extra inbound ring index.
       // __wasm_init_memory starts static data at 1024. This aligned low word holds zero
       // until the host roster identifies the viewer, then the engine slot plus one.
-      mailbox: { command: 148263172, freeze: 148263176, inboundRing: 148263180, scoreViewer: 1008 },
+      mailbox: { command: 148263172, freeze: 148263176, inboundRing: 148263180, scoreViewer: 1008, nameplateColors: 1012 },
       // The engine's two loopback queues (index 0: server to local client, 1: clients to server). Each holds 16 slots of
       // { data[1264], length, port } followed by its read and write counters. When the server sends to loopback port P
       // it writes into queue P without a bounds check, which is what lets extra queues live elsewhere in memory.
@@ -1724,9 +1726,43 @@
     return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
   }
 
+  // src/engine/score-color.js
+  function patchScoreColor(body, colorMailbox) {
+    const { at } = localsEnd(body, 3);
+    const code = [...op.get(1), ...op.i32(5), 73, ...op.if];
+    for (const [seat, color] of PLAYER_COLORS.entries()) {
+      const rgba = new Float32Array([1, 3, 5].map((start2) => parseInt(color.slice(start2, start2 + 2), 16) / 255).concat(1));
+      code.push(
+        ...op.i32(colorMailbox),
+        ...op.atomicLoad,
+        ...op.get(1),
+        ...op.i32(3),
+        108,
+        118,
+        ...op.i32(7),
+        113,
+        ...op.i32(seat + 1),
+        op.i32Eq,
+        ...op.if,
+        ...op.get(2),
+        253,
+        12,
+        ...new Uint8Array(rgba.buffer),
+        253,
+        11,
+        2,
+        0,
+        op.return,
+        op.end
+      );
+    }
+    code.push(op.end);
+    return Uint8Array.from([...body.subarray(0, at), ...code, ...body.subarray(at)]);
+  }
+
   // src/engine/nameplate-color.js
   var f32 = (value) => Array.from(new Uint8Array(new Float32Array([value]).buffer));
-  function patchNameplateColor(body) {
+  function patchNameplateColor(body, colorMailbox) {
     if (localsEnd(body, 3, 3).type !== 127 || localsEnd(body, 3, 5).type !== 127) {
       throw new Error("nameplate color: unexpected stack/player locals");
     }
@@ -1736,9 +1772,26 @@
       if (anchor.every((byte, k) => body[i + k] === byte)) matches.push(i);
     }
     if (matches.length !== 1) throw new Error(`nameplate color: anchor found ${matches.length} times`);
-    const code = [...op.get(5), ...op.i32(4), op.i32Eq, ...op.if];
-    for (let i = 0; i < 3; i += 1) {
-      code.push(...op.get(3), 67, ...f32(FIFTH_PLAYER_RGB[i]), 56, 2, 16 + i * 4);
+    const code = [...op.get(5), ...op.i32(5), 73, ...op.if];
+    for (const [seat, color] of PLAYER_COLORS.entries()) {
+      code.push(
+        ...op.i32(colorMailbox),
+        ...op.atomicLoad,
+        ...op.get(5),
+        ...op.i32(3),
+        108,
+        118,
+        ...op.i32(7),
+        113,
+        ...op.i32(seat + 1),
+        op.i32Eq,
+        ...op.if
+      );
+      for (let i = 0; i < 3; i += 1) {
+        const component = parseInt(color.slice(1 + i * 2, 3 + i * 2), 16) / 255;
+        code.push(...op.get(3), 67, ...f32(component), 56, 2, 16 + i * 4);
+      }
+      code.push(op.end);
     }
     code.push(op.end);
     const at = matches[0] + anchor.length - 7;
@@ -1794,6 +1847,78 @@
       op.end
     ];
     const at = matches[0];
+    return Uint8Array.from([...body.subarray(0, at), ...code, ...body.subarray(at)]);
+  }
+
+  // src/engine/scoreboard-name.js
+  function patchScoreboardName(body, displayName, getString) {
+    for (const local of [5, 9, 15, 19]) {
+      if (localsEnd(body, 5, local).type !== 127) throw new Error("scoreboard name: unexpected locals");
+    }
+    const anchor = Uint8Array.from([...hex("20 11 41 03"), ...op.call(displayName)]);
+    const matches = [];
+    for (let i = 0; i <= body.length - anchor.length; i += 1) {
+      if (anchor.every((byte, k) => body[i + k] === byte)) matches.push(i);
+    }
+    if (matches.length !== 1) throw new Error(`scoreboard name: anchor found ${matches.length} times`);
+    const code = [
+      ...op.set(19),
+      // original BG_DisplayName result, for fallback
+      ...op.get(15),
+      ...op.i32(3),
+      116,
+      // sorted row * 8
+      40,
+      2,
+      ...encodeU32(12033184),
+      ...op.tee(9),
+      ...op.i32(4),
+      77,
+      ...op.if,
+      // only player slots 0..4 (unsigned)
+      ...op.get(5),
+      ...op.i32(16),
+      op.i32Sub,
+      op.globalSet,
+      0,
+      ...op.get(5),
+      ...op.i32(16),
+      op.i32Sub,
+      ...op.i32(812478059),
+      ...op.get(9),
+      ...op.i32(24),
+      116,
+      op.i32Add,
+      54,
+      2,
+      0,
+      ...op.get(5),
+      ...op.i32(16),
+      op.i32Sub,
+      ...op.i32(0),
+      58,
+      0,
+      4,
+      ...op.get(5),
+      ...op.i32(16),
+      op.i32Sub,
+      ...op.call(getString),
+      ...op.set(9),
+      ...op.get(5),
+      op.globalSet,
+      0,
+      ...op.get(9),
+      45,
+      0,
+      0,
+      ...op.if,
+      ...op.get(9),
+      ...op.set(19),
+      op.end,
+      op.end,
+      ...op.get(19)
+    ];
+    const at = matches[0] + anchor.length;
     return Uint8Array.from([...body.subarray(0, at), ...code, ...body.subarray(at)]);
   }
 
@@ -1908,30 +2033,6 @@
     if (found !== 1) throw new Error(`${fn}: pattern found ${found} times, expected once`);
     return Uint8Array.from([...body.subarray(0, at), ...to, ...body.subarray(at + from.length)]);
   };
-  function fifthPlayerScoreColor(body) {
-    const rgba = new Float32Array([...FIFTH_PLAYER_RGB, 1]);
-    const { at } = localsEnd(body, 3);
-    return Uint8Array.from([
-      ...body.subarray(0, at),
-      ...op.get(1),
-      ...op.i32(4),
-      op.i32Eq,
-      ...op.if,
-      ...op.get(2),
-      253,
-      12,
-      ...new Uint8Array(rgba.buffer),
-      // v128.const
-      253,
-      11,
-      2,
-      0,
-      // v128.store into the supplied float[4]
-      op.return,
-      op.end,
-      ...body.subarray(at)
-    ]);
-  }
   function patchEngine(input, build, role = null) {
     const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
     const module = readModule(bytes);
@@ -1979,8 +2080,11 @@
             ]
           })(body);
         }
-        return patchNameplateText(patchNameplateColor(body), functions.dvarGetString[0]);
+        return patchNameplateText(patchNameplateColor(body, build.mailbox.nameplateColors), functions.dvarGetString[0]);
       });
+    }
+    if (role && functions.drawScoreboardRows) {
+      edits.set(slot("drawScoreboardRows"), (body) => patchScoreboardName(body, functions.displayName[0], functions.dvarGetString[0]));
     }
     if (role && functions.itemPaint) {
       edits.set(slot("itemPaint"), replaceOnce({
@@ -1996,7 +2100,7 @@
         ]
       }));
     }
-    if (role && functions.scoreBarColor) edits.set(slot("scoreBarColor"), fifthPlayerScoreColor);
+    if (role && functions.scoreBarColor) edits.set(slot("scoreBarColor"), (body) => patchScoreColor(body, build.mailbox.nameplateColors));
     for (const patch of build.bytePatches) {
       if (!patch.role || patch.role === role) edits.set(slot(patch.fn), replaceOnce(patch));
     }
@@ -2047,22 +2151,35 @@
   function syncPlayerHud(session, players) {
     if (!session.engine || !session.build?.functions.drawOverheadNames) return;
     const names = Array(MAX_GUESTS + 1).fill("");
+    const seats = Array(MAX_GUESTS + 1).fill(0);
     const viewerRow = session.mode === "host" ? 1 : validSeat(session.seat) ? session.seat + 1 : null;
     let viewer = 0;
+    let colors = 0;
     for (const player of (players ?? []).slice(0, names.length)) {
       if (!Number.isInteger(player?.slot) || player.slot < 0 || player.slot >= names.length) continue;
       if (!Number.isInteger(player.n) || player.n < 1 || player.n > names.length) continue;
       if (player.n === viewerRow) viewer = player.slot + 1;
       names[player.slot] = cleanName(player.name) || `Player ${player.n}`;
+      seats[player.slot] = player.n;
+      colors |= player.n << player.slot * 3;
     }
     const viewerAddress = session.build.mailbox.scoreViewer;
     if (viewerAddress) session.engine.setInt(viewerAddress, viewer);
+    if (session.build.mailbox.nameplateColors) session.engine.setInt(session.build.mailbox.nameplateColors, colors);
     const previous = session.nameplateNames ?? [];
     const commands = [];
     for (const [slot, name] of names.entries()) {
       if (name !== (previous[slot] ?? "")) commands.push(`set knm${slot} "${name}"`);
     }
-    if (commands.length && session.engine.command(commands.join("\n"))) session.nameplateNames = names;
+    if (session.mode === "host") {
+      for (const [slot, seat] of seats.entries()) {
+        if (seat !== (session.nameplateSeats?.[slot] ?? 0)) commands.push(`set kcl${slot} ${seat}`);
+      }
+    }
+    if (commands.length && session.engine.command(commands.join("\n"))) {
+      session.nameplateNames = names;
+      if (session.mode === "host") session.nameplateSeats = seats;
+    }
   }
   function guestRoster(session) {
     let players = Array.isArray(session.lobby?.players) ? session.lobby.players.slice(0, MAX_GUESTS + 1) : [];
@@ -2102,9 +2219,10 @@
     insertBeforeDevmap(args, ["+setqport", String(HOST_QPORT)]);
     insertBeforeDevmap(args, ["+set", "kisak_web_coop", "1", "+set", "kisak_coop_players", "1"]);
     session.zone = devmapZone(args);
-    session.localKinoWait = !Module._KB_CoopWait && session.zone === "zombie_theater";
-    if (session.localKinoWait) {
-      insertBeforeDevmap(args, ["+set", "kino_local_coop", "1", "+set", "kino_lobby_wait", "1"]);
+    const localCoopMap = ["zombie_theater", "zombie_temple"].includes(session.zone);
+    session.localKinoWait = !Module._KB_CoopWait && localCoopMap;
+    if (localCoopMap) {
+      insertBeforeDevmap(args, ["+set", "kino_local_coop", "1", "+set", "kino_lobby_wait", session.localKinoWait ? "1" : "0"]);
     }
     coopWait(session, 1);
     session.gameSettings = gameSettings(args);

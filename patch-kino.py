@@ -147,10 +147,48 @@ def patch_zombies(text):
     return text + HELPERS
 
 
+
+def patch_loadout(text):
+    # Kino uses _loadout::give_model instead of the level override. Reuse
+    # Dempsey for the fifth entity without modifying the actual client slot.
+    anchor = ('\t\telse if( IsSubStr( level.script, "zombie_theater" ) )\n'
+              '\t\t{\n'
+              '\t\t\tif( IsDefined( self.zm_random_char ) )\n'
+              '\t\t\t{\n'
+              '\t\t\t\tentity_num = self.zm_random_char;\n'
+              '\t\t\t}\n')
+    replacement = anchor + ('\t\t\tif (GetDvarInt("kino_local_coop") && entity_num >= 4)\n'
+                            '\t\t\t\tentity_num = 0;\n')
+    return once(text, anchor, replacement)
+
+
+def patch_zombie_load(text):
+    # Ask Kino's model override for slot zero's character for the fifth slot,
+    # without changing the player's actual entity number.
+    anchor = '\t\t\tself [[ level.zombiemode_give_player_model_override ]]( self GetEntityNumber() );'
+    replacement = ('\t\t\tmodel_slot = self GetEntityNumber();\n'
+                   '\t\t\tif (GetDvarInt("kino_local_coop") && model_slot >= 4)\n'
+                   '\t\t\t\tmodel_slot = 0;\n'
+                   '\t\t\tself [[ level.zombiemode_give_player_model_override ]]( model_slot );')
+    text = once(text, anchor, replacement)
+    anchor = '\t\t[[ level.zombiemode_player_set_viewmodel_override ]]( self.entity_num );'
+    replacement = ('\t\tmodel_slot = self.entity_num;\n'
+                   '\t\tif (GetDvarInt("kino_local_coop") && model_slot >= 4)\n'
+                   '\t\t\tmodel_slot = 0;\n'
+                   '\t\t[[ level.zombiemode_player_set_viewmodel_override ]]( model_slot );')
+    text = once(text, anchor, replacement)
+    anchor = '\t\tswitch( self.entity_num ) // These models are precached in zombie_theater.gsc and stored in zombie_theater.csv'
+    replacement = ('\t\tmodel_slot = self.entity_num;\n'
+                   '\t\tif (GetDvarInt("kino_local_coop") && model_slot >= 4)\n'
+                   '\t\t\tmodel_slot = 0;\n'
+                   '\t\tswitch( model_slot ) // Existing Kino viewmodels')
+    return once(text, anchor, replacement)
+
+
 def patch_laststand(text):
-    # The downed-player label reuses each recipient's HUD element. Retint only
-    # the message naming player entity 4 and restore the retail white tint for
-    # every other player; leave the existing fade/alpha behavior untouched.
+    # The downed-player label reuses each recipient's HUD element. Retint
+    # each referenced player using the host's lobby-seat mapping; retain
+    # the existing fade/alpha behavior.
     text = once(
         text,
         '\trevive_hud_show();\n\tself.revive_hud setText( &"GAME_PLAYER_NEEDS_TO_BE_REVIVED", playerToRevive );',
@@ -168,8 +206,18 @@ def patch_laststand(text):
 
 kino_revive_player_color(player)
 {
-    if (IsDefined(player) && player GetEntityNumber() == 4)
-        return (0.741176, 0.533333, 0.929412);
+    if (!IsDefined(player))
+        return (1.0, 1.0, 1.0);
+    slot = player GetEntityNumber();
+    seat = GetDvarInt("kcl" + slot);
+    switch (seat)
+    {
+        case 1: return (0.949020, 0.937255, 0.913725);
+        case 2: return (0.352941, 0.658824, 1.000000);
+        case 3: return (0.956863, 0.772549, 0.258824);
+        case 4: return (0.388235, 0.831373, 0.443137);
+        case 5: return (0.741176, 0.533333, 0.929412);
+    }
     return (1.0, 1.0, 1.0);
 }
 '''
@@ -209,6 +257,8 @@ def main():
     for name, patcher in (
         ("maps/_callbackglobal.gsc", patch_callback),
         ("maps/_zombiemode.gsc", patch_zombies),
+        ("maps/_zombiemode_load.gsc", patch_zombie_load),
+        ("maps/_loadout.gsc", patch_loadout),
         ("maps/_laststand.gsc", patch_laststand),
     ):
         replace_asset(raw, name, patcher)

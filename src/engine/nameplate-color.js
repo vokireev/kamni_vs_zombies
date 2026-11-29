@@ -1,12 +1,12 @@
 // Native overhead and crosshair names share CG_DrawOverheadNames. This edit runs only after its normal team-color
 // selection, on the drawing color already allocated in its own stack frame. Its original alpha write follows it.
-import { FIFTH_PLAYER_RGB } from "../game/player-colors.js";
+import { PLAYER_COLORS } from "../game/player-colors.js";
 import { hex, localsEnd, op } from "./wasm.js";
 
 const f32 = (value) => Array.from(new Uint8Array(new Float32Array([value]).buffer));
 
 /** Pinned CG_DrawOverheadNames body (4416); caller verifies the build hash and function name. */
-export function patchNameplateColor(body) {
+export function patchNameplateColor(body, colorMailbox) {
   // LTO removes localClientNum: parameters are cent*, alpha, mode. local3 owns the 128-byte stack frame;
   // local5 holds the resolved player number, including the original vehicle-driver resolution.
   if (localsEnd(body, 3, 3).type !== 0x7f || localsEnd(body, 3, 5).type !== 0x7f) {
@@ -19,10 +19,19 @@ export function patchNameplateColor(body) {
   }
   if (matches.length !== 1) throw new Error(`nameplate color: anchor found ${matches.length} times`);
 
-  const code = [...op.get(5), ...op.i32(4), op.i32Eq, ...op.if];
-  for (let i = 0; i < 3; i += 1) {
-    // Only RGB within color[4] at frame+16. color[3] and the independent glow retain native fade behavior.
-    code.push(...op.get(3), 0x43, ...f32(FIFTH_PLAYER_RGB[i]), 0x38, 2, 16 + i * 4);
+  // Each three-bit field maps an engine slot to a lobby seat (1..5), or zero
+  // when unknown. This preserves seat colors even after out-of-order joins.
+  const code = [...op.get(5), ...op.i32(5), 0x49, ...op.if]; // slot < 5, unsigned
+  for (const [seat, color] of PLAYER_COLORS.entries()) {
+    code.push(...op.i32(colorMailbox), ...op.atomicLoad,
+      ...op.get(5), ...op.i32(3), 0x6c, 0x76, // packed >> (slot * 3)
+      ...op.i32(7), 0x71, ...op.i32(seat + 1), op.i32Eq, ...op.if);
+    for (let i = 0; i < 3; i += 1) {
+      const component = parseInt(color.slice(1 + i * 2, 3 + i * 2), 16) / 255;
+      // The original alpha write below remains unchanged.
+      code.push(...op.get(3), 0x43, ...f32(component), 0x38, 2, 16 + i * 4);
+    }
+    code.push(op.end);
   }
   code.push(op.end);
   // Anchor's final seven bytes are the original color[3] = alpha statement.

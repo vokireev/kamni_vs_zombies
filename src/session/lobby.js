@@ -62,22 +62,37 @@ export function broadcastLobby(session) {
 export function syncPlayerHud(session, players) {
   if (!session.engine || !session.build?.functions.drawOverheadNames) return;
   const names = Array(MAX_GUESTS + 1).fill("");
+  const seats = Array(MAX_GUESTS + 1).fill(0);
   const viewerRow = session.mode === "host" ? 1 : validSeat(session.seat) ? session.seat + 1 : null;
   let viewer = 0;
+  let colors = 0;
   for (const player of (players ?? []).slice(0, names.length)) {
     if (!Number.isInteger(player?.slot) || player.slot < 0 || player.slot >= names.length) continue;
     if (!Number.isInteger(player.n) || player.n < 1 || player.n > names.length) continue;
     if (player.n === viewerRow) viewer = player.slot + 1;
     names[player.slot] = cleanName(player.name) || `Player ${player.n}`;
+    seats[player.slot] = player.n;
+    colors |= player.n << (player.slot * 3);
   }
   const viewerAddress = session.build.mailbox.scoreViewer;
   if (viewerAddress) session.engine.setInt(viewerAddress, viewer);
+  if (session.build.mailbox.nameplateColors) session.engine.setInt(session.build.mailbox.nameplateColors, colors);
   const previous = session.nameplateNames ?? [];
   const commands = [];
   for (const [slot, name] of names.entries()) {
     if (name !== (previous[slot] ?? "")) commands.push(`set knm${slot} "${name}"`);
   }
-  if (commands.length && session.engine.command(commands.join("\n"))) session.nameplateNames = names;
+  // The server-side revive HUD cannot read the renderer mailbox; mirror the
+  // same seat mapping into dvars on the host for the level script.
+  if (session.mode === "host") {
+    for (const [slot, seat] of seats.entries()) {
+      if (seat !== (session.nameplateSeats?.[slot] ?? 0)) commands.push(`set kcl${slot} ${seat}`);
+    }
+  }
+  if (commands.length && session.engine.command(commands.join("\n"))) {
+    session.nameplateNames = names;
+    if (session.mode === "host") session.nameplateSeats = seats;
+  }
 }
 
 /** Guest: the host's lobby (or an empty one until it arrives), with our own row from our own state. */

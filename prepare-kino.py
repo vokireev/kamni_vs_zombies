@@ -31,7 +31,7 @@ def main():
         path.write_bytes(data)
 
     tag = b'<script src="/bo1z/coop-local.js"></script>'
-    for name in ['index.html', 'kino.html']:
+    for name in ['index.html', 'kino.html', 'shangrila.html']:
         path = WEB / name
         data = path.read_bytes()
         if data.count(b'<head>') != 1:
