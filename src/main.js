@@ -28,16 +28,26 @@ function start() {
   followMovedSite();
   paramsFromHash();
   const session = createSession();
-  watchInviteOrigin(session);
   window.__bo1Coop = session;
-  session.fun = createFun();
-  watchConsole(session);
+  const serverOnly = session.dedicated && session.mode === "host";
   if (session.mode) keepSinglePlayer(session.room);
 
   // Both hooks must be in place before vel.gg loads the engine.
   hookWasm(session);
   hookMain(session);
 
+  if (serverOnly) {
+    session.phase = "hosting";
+    session.pump = startPump(session, onControl);
+    setInterval(() => {
+      try { hostTick(session); } catch (error) { session.error = error.message; }
+    }, TICK_MS);
+    return;
+  }
+
+  watchInviteOrigin(session);
+  session.fun = createFun();
+  watchConsole(session);
   const card = new Card(actions(session));
   session.card = card;
   card.mount();

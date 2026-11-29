@@ -121,6 +121,7 @@ export class EngineMemory {
       out.push({
         slot,
         state,
+        connectState: s.connectState === undefined ? null : this.byte(base + s.connectState),
         loopback: this.int(base + s.clientAddrType) === this.build.loopbackAddressType,
         port: Atomics.load(this.u16, (base + s.clientAddrPort) >> 1),
       });

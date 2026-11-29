@@ -1,8 +1,9 @@
 // The host: runs the real game server. Guests' clients reach it through extra loopback queues that the pump worker
 // fills from the relay; the host also decides who may connect when, keeps everyone's pause in sync and tells guests
 // what the lobby looks like.
-import { MAX_GUESTS } from "../../relay/src/protocol.js";
-import { SLOT } from "../engine/builds.js";
+import { guestCapacity } from "../../relay/src/protocol.js";
+import { DEDICATED_HASH, DEDICATED_LAYOUT, prepareDedicatedQueues } from "../engine/dedicated.js";
+import { CONNECTION, SLOT } from "../engine/builds.js";
 import { EngineMemory, NORMAL_SPEED } from "../engine/memory.js";
 import { devmapZone, gameSettings, insertBeforeDevmap, latestView, screen as pageScreen } from "../game/page.js";
 import { send } from "../net/pump.js";
@@ -29,12 +30,20 @@ const FIXED_CAMERA = 0x400;
 export function prepareHost(session, Module, args) {
   const engine = new EngineMemory(Module, session.build);
   if (!engine.mailboxesIdle()) throw new Error("unexpectedMemory");
-  const queues = engine.createGuestQueues(MAX_GUESTS);
-  engine.useInboundQueue(queues.inbound.port);
+  if (session.dedicated && (session.hash !== DEDICATED_HASH || devmapZone(args) !== "zombie_theater")) {
+    throw new Error("Dedicated mode requires the pinned Kino engine");
+  }
+  const queues = session.dedicated ? prepareDedicatedQueues(engine) : engine.createGuestQueues(guestCapacity(session.room));
+  if (!session.dedicated) engine.useInboundQueue(queues.inbound.port);
   session.engine = engine;
   session.queues = queues;
 
-  insertBeforeDevmap(args, ["+setqport", String(HOST_QPORT)]);
+  if (session.dedicated) {
+    const target = Number(new URLSearchParams(location.search).get("kinoPlayers") ?? 5);
+    if (!Number.isInteger(target) || target < 1 || target > 5) throw new Error("kinoPlayers must be 1..5");
+    session.dedicatedTarget = target;
+    insertBeforeDevmap(args, ["+set", "dedicated", "1", "+set", "kino_dedicated", "1", "+set", "kino_dedicated_target", String(target), "+set", "sv_maxclients", "5", "+set", "onlinegame", "0", "+set", "systemlink", "0"]);
+  } else insertBeforeDevmap(args, ["+setqport", String(HOST_QPORT)]);
   // vel.gg's own co-op rules, as its multiplayer page starts the host. Without them the level script decides this is
   // a solo game whenever the host is alone when it checks (going down then ends the game and restarts the map, Quick
   // Revive works as in solo) and starts the round before the guests are in. kisak_coop_players 1 is vel.gg's fallback
@@ -42,11 +51,11 @@ export function prepareHost(session, Module, args) {
   insertBeforeDevmap(args, ["+set", "kisak_web_coop", "1", "+set", "kisak_coop_players", "1"]);
   session.zone = devmapZone(args);
   const localCoopMap = ["zombie_theater", "zombie_temple"].includes(session.zone);
-  session.localKinoWait = !Module._KB_CoopWait && localCoopMap;
+  session.localKinoWait = (session.dedicated || !Module._KB_CoopWait) && localCoopMap;
   if (localCoopMap) {
     insertBeforeDevmap(args, ["+set", "kino_local_coop", "1", "+set", "kino_lobby_wait", session.localKinoWait ? "1" : "0"]);
   }
-  coopWait(session, 1);
+  if (!session.dedicated) coopWait(session, 1);
   session.gameSettings = gameSettings(args);
 
   const ports = Object.fromEntries(Object.entries(queues.seats).map(([seat, q]) => [seat, q.port]));
@@ -66,15 +75,14 @@ export function prepareHost(session, Module, args) {
 }
 
 export function hostTick(session) {
-  const screen = pageScreen();
+  let screen = pageScreen();
   const engine = session.engine;
   const now = Date.now();
-  const ready = Boolean(engine) && (screen === "ready" || screen === "playing");
 
   // Match server slots to seats by the loopback port each seat sends from.
   const slots = engine && session.queues ? engine.serverSlots() : [];
   session.hostSlot = slots.find((s) => s.loopback && s.port === 0 && s.state >= SLOT.connected)?.slot ?? null;
-  for (let seat = 1; seat <= MAX_GUESTS; seat += 1) {
+  for (let seat = 1; seat <= guestCapacity(session.room); seat += 1) {
     const port = session.queues?.seats[seat]?.port;
     const slot = port ? slots.find((s) => s.loopback && s.port === port) ?? null : null;
     if (slot || session.guests.has(seat)) guest(session, seat).slot = slot;
@@ -84,12 +92,23 @@ export function hostTick(session) {
   const active = (g) => g.slot?.state === SLOT.active;
   const phase = (g) => g.state?.phase;
 
+  if (session.dedicated) {
+    updateDedicatedMatch(session, slots, present, now);
+    screen = session.dedicatedStarted ? "playing" : session.dedicatedReady ? "ready" : "loading";
+  }
+  const ready = Boolean(engine) && (screen === "ready" || screen === "playing");
   updateJoinTurn(session, present, ready, now);
   for (const g of present) {
     // normalSpeed: the host's game is out of slow motion (see restoreSpeed in guest.js).
     const normalSpeed = !engine || engine.codeTimeScale() >= NORMAL_SPEED;
     const state = { t: "state", to: g.seat, ready, slot: g.slot?.state ?? 0, screen, turn: session.joinTurn === g.seat, normalSpeed };
     sendWhenChanged(session, g, "state", state, now);
+  }
+
+  if (session.dedicated) {
+    broadcastLobby(session);
+    for (const g of all) kickIfStale(session, g, phase(g), now);
+    return;
   }
 
   // Hold the host's start while players are on their way, so everyone spawns together.
@@ -118,6 +137,50 @@ export function hostTick(session) {
   for (const g of all) kickIfStale(session, g, phase(g), now);
 }
 
+/** Observe the server itself. The renderer and the launcher's page never participate in the match. */
+export function updateDedicatedMatch(session, slots, present, now) {
+  const engine = session.engine;
+  if (!engine) return;
+  const localPlayer = slots.some(s => s.state >= SLOT.connected && s.loopback && s.port === 0);
+  const mode = engine.dvar("dedicated");
+  if (localPlayer || (mode !== null && mode !== 1 && engine.dvar("comSvRunning"))) {
+    session.dedicatedReady = false;
+    session.error = "Engine started a listen server instead of a playerless dedicated server";
+    return;
+  }
+  // Some web builds hold their frame timer at the title prompt. Release that timer;
+  // the server-side level script still owns the round start barrier.
+  if (mode === 1 && engine.int(session.build.introState) === 1) engine.Module._KB_Input?.(7, 1, 0);
+  const phase = engine.int(DEDICATED_LAYOUT.phase);
+  const running = mode === 1 && Boolean(engine.dvar("comSvRunning"));
+  const capacity = Math.min(engine.dvar("svMaxClients"), engine.dvar("comMaxClients"));
+  if (running && phase >= 1 && capacity < 5) {
+    session.error = `Kino initialized only ${capacity} client slots; five are required`;
+  }
+  session.dedicatedReady = running && capacity >= 5 && phase >= 1 && session.socket === "open";
+  session.dedicatedStarted = running && phase >= 2;
+  session.dedicatedRound = session.dedicatedStarted ? Math.max(0, phase - 2) : 0;
+  session.dedicatedActive = present.filter(g => g.slot?.state === SLOT.active && g.slot.connectState === CONNECTION.active && g.state?.phase === "connected").length;
+  if (session.dedicatedReady && !session.dedicatedPackResumed) {
+    session.dedicatedPackResumed = true;
+    window.dispatchEvent(new Event("kisak-map-loaded"));
+  }
+  if (session.dedicatedReady && phase === 1 && session.dedicatedActive >= session.dedicatedTarget &&
+      now - (session.dedicatedReleaseAt ?? 0) >= 1000 && engine.command("set kino_lobby_wait 0")) {
+    session.dedicatedReleaseAt = now;
+  }
+  // A reconnecting relay temporarily clears presence. Only reset an empty match after the relay
+  // has confirmed its roster. A stale engine slot left after a tab closes must not block recovery.
+  if (session.dedicatedActive > 0) session.dedicatedHadPlayers = true;
+  if (present.length || !session.dedicatedRosterKnown || session.socket !== "open") {
+    session.dedicatedReset = false;
+    session.dedicatedEmptySince = null;
+  } else if (session.dedicatedHadPlayers) {
+    session.dedicatedEmptySince ??= now;
+    session.dedicatedReset = now - session.dedicatedEmptySince > 30000;
+  }
+}
+
 /** The level script's start barrier (vel.gg's KB_CoopWait): holds while any bit of the mask is set. */
 function coopWait(session, mask) {
   const wait = session.engine?.Module._KB_CoopWait;
@@ -135,7 +198,7 @@ function updateJoinTurn(session, present, ready, now) {
   const turn = session.joinTurn ? session.guests.get(session.joinTurn) : null;
   const phase = turn?.state?.phase;
   if (turn && (!turn.present || ["connected", "ended", "failed"].includes(phase) || now - session.joinTurnAt > JOIN_TURN_MS)) {
-    session.note(`player ${turn.seat + 1}'s turn is over (${turn.present ? phase : "left"})`);
+    session.note(`player ${session.dedicated ? turn.seat : turn.seat + 1}'s turn is over (${turn.present ? phase : "left"})`);
     session.joinTurn = null;
   }
   if (session.joinTurn || !ready) return;
@@ -143,7 +206,7 @@ function updateJoinTurn(session, present, ready, now) {
   if (next) {
     session.joinTurn = next.seat;
     session.joinTurnAt = now;
-    session.note(`player ${next.seat + 1} may connect`);
+    session.note(`player ${session.dedicated ? next.seat : next.seat + 1} may connect`);
   }
 }
 
@@ -213,6 +276,6 @@ function kickIfStale(session, g, phase, now) {
   if (session.engine.command(`clientkick ${slot.slot}`)) {
     g.lastKickAt = now;
     g.kicks += 1;
-    session.note(`freed player ${g.seat + 1}'s slot ${slot.slot} (${g.present ? phase : "left"})`);
+    session.note(`freed player ${session.dedicated ? g.seat : g.seat + 1}'s slot ${slot.slot} (${g.present ? phase : "left"})`);
   }
 }

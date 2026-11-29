@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   GUEST_ID_PATTERN,
+  guestCapacity,
   MAX_BINARY_BYTES,
   MAX_GUESTS,
   MAX_TEXT_BYTES,
@@ -49,7 +50,7 @@ export class RoomRelay extends DurableObject {
     if (role === "guest" && !GUEST_ID_PATTERN.test(guestId ?? "")) return json({ error: "invalid_guest_id" }, 400);
 
     const [client, server] = Object.values(new WebSocketPair());
-    const seat = role === "guest" ? await this.claimSeat(guestId) : 0;
+    const seat = role === "guest" ? await this.claimSeat(guestId, guestCapacity(room)) : 0;
     if (role === "guest" && !seat) {
       server.accept();
       this.send(server, { t: "error", code: "room_full" });
@@ -83,7 +84,7 @@ export class RoomRelay extends DurableObject {
    * port and the host's server sees a reconnect); otherwise the lowest free seat, preferring seats no recent guest
    * still counts on. 0 when all seats are taken.
    */
-  async claimSeat(guestId) {
+  async claimSeat(guestId, capacity = MAX_GUESTS) {
     const taken = new Set();
     for (const socket of this.open("guest")) {
       const info = socket.deserializeAttachment();
@@ -91,10 +92,10 @@ export class RoomRelay extends DurableObject {
     }
     const remembered = (await this.ctx.storage.get("seats")) ?? {};
     let seat = remembered[guestId];
-    if (!seat || taken.has(seat)) {
+    if (!Number.isInteger(seat) || seat < 1 || seat > capacity || taken.has(seat)) {
       const reserved = new Set(Object.values(remembered));
       const free = [];
-      for (let s = 1; s <= MAX_GUESTS; s += 1) if (!taken.has(s)) free.push(s);
+      for (let s = 1; s <= capacity; s += 1) if (!taken.has(s)) free.push(s);
       seat = free.find((s) => !reserved.has(s)) ?? free[0] ?? 0;
     }
     if (!seat) return 0;

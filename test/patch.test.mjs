@@ -5,6 +5,8 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkDedicated } from "./dedicated.mjs";
+import { DEDICATED_HASH } from "../src/engine/dedicated.js";
 import { BUILDS } from "../src/engine/builds.js";
 import { patchEngine } from "../src/engine/patch.js";
 import { syncPlayerHud } from "../src/session/lobby.js";
@@ -52,6 +54,12 @@ for (const role of ["solo", "host", "guest"]) {
   const expected = EXPECTED[hash]?.[role];
   if (expected) assert.equal(digest, expected, `${role}: patched engine changed`);
   console.log(`ok  ${role.padEnd(5)} ${digest}`);
+}
+
+if (hash === DEDICATED_HASH) {
+  const dedicated = patchEngine(engine, build, "dedicated");
+  assert.ok(WebAssembly.validate(dedicated));
+  await checkDedicated(dedicated, build);
 }
 
 // Seats can join out of order or reconnect into another server slot.

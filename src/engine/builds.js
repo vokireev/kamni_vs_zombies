@@ -190,6 +190,7 @@ export const BUILDS = {
       allowNetPackets: 142494258, // u8: the server thread reads the inbound queue only while this is 1
       clientsPtr: 142360860, // client_t* svs.clients
       clientStride: 544120,
+      connectState: 544089, // u8: map snapshot acknowledgment in G_f_getnumconnectedplayers
       clientState: 0, // i32: 0 free, 1 zombie, 2 reconnecting, 3 connected, 4 loading, 5 active
       clientAddrType: 32, // i32 netadr_t.type
       clientAddrPort: 40, // u16 netadr_t.port
@@ -204,7 +205,7 @@ export const BUILDS = {
       codeTimeScale: 134905048,
     },
     // Each entry points to a dvar_s whose current value sits at +dvarValue.
-    dvars: { comSvRunning: 134904904, svPaused: 134904892, clPaused: 134904896, comMaxClients: 134904752 },
+    dvars: { dedicated: 134904772, svMaxClients: 142360544, comSvRunning: 134904904, svPaused: 134904892, clPaused: 134904896, comMaxClients: 134904752 },
     dvarValue: 24,
     // vel.gg's page layer: 1 while the map waits behind the "click to start" screen.
     introState: 148263168,

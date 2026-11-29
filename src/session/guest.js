@@ -102,7 +102,7 @@ const STEPS = {
 
   "waiting-host"(session, engine) {
     // Parking our server starts our client's timeout clock, so only do it once the host says it is our turn.
-    if (session.peer && session.hostState?.ready && session.hostState.turn && validSeat(session.seat)) {
+    if (session.peer && session.hostState?.ready && session.hostState.turn && validSeat(session.seat, session.room)) {
       engine.holdServer(true);
       session.heldAt = Date.now();
       session.phase = "freezing";
@@ -203,6 +203,13 @@ function restoreSpeed(session, engine) {
 /** Opening our menu pauses everyone; someone else's menu pauses us. */
 function syncGuestPause(session, engine, screen) {
   const menuOpen = engine.menuOpen() && screen === "playing";
+  if (session.dedicated) {
+    session.menuOpen = menuOpen;
+    if (engine.dvar("svPaused")) engine.setDvar("svPaused", 0);
+    if (engine.dvar("clPaused")) engine.setDvar("clPaused", 0);
+    session.paused = false;
+    return;
+  }
   if (menuOpen !== session.menuOpen) {
     session.menuOpen = menuOpen;
     if (session.peer) send(session, { t: "pause", on: menuOpen });

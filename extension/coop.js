@@ -4,13 +4,19 @@
   var ROLES = Object.freeze(["host", "guest"]);
   var RELAY_MESSAGE_TYPES = Object.freeze(["welcome", "peer", "error"]);
   var MAX_GUESTS = 4;
+  var DEDICATED_GUESTS = 5;
   var GUEST_ID_PATTERN = /^[a-z0-9]{8,32}$/;
   var CODE_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
   var ROOM_CODE_LENGTH = 16;
+  function isDedicatedRoom(room) {
+    return typeof room === "string" && /^ded1(?:-[0123456789abcdefghjkmnpqrstvwxyz]{4}){3}$/.test(room);
+  }
+  var guestCapacity = (room) => isDedicatedRoom(room) ? DEDICATED_GUESTS : MAX_GUESTS;
   var randomBytes = (length) => crypto.getRandomValues(new Uint8Array(length));
   var toCode = (bytes) => Array.from(bytes, (byte) => CODE_ALPHABET[byte & 31]).join("");
   function createRoomCode(random = randomBytes) {
-    return toCode(random(ROOM_CODE_LENGTH)).match(/.{4}/g).join("-");
+    const code = toCode(random(ROOM_CODE_LENGTH)).match(/.{4}/g).join("-");
+    return code.startsWith("ded1-") ? "0" + code.slice(1) : code;
   }
   function createGuestId(random = randomBytes) {
     return toCode(random(16));
@@ -211,6 +217,8 @@
         clientsPtr: 142360860,
         // client_t* svs.clients
         clientStride: 544120,
+        connectState: 544089,
+        // u8: map snapshot acknowledgment in G_f_getnumconnectedplayers
         clientState: 0,
         // i32: 0 free, 1 zombie, 2 reconnecting, 3 connected, 4 loading, 5 active
         clientAddrType: 32,
@@ -232,7 +240,7 @@
         codeTimeScale: 134905048
       },
       // Each entry points to a dvar_s whose current value sits at +dvarValue.
-      dvars: { comSvRunning: 134904904, svPaused: 134904892, clPaused: 134904896, comMaxClients: 134904752 },
+      dvars: { dedicated: 134904772, svMaxClients: 142360544, comSvRunning: 134904904, svPaused: 134904892, clPaused: 134904896, comMaxClients: 134904752 },
       dvarValue: 24,
       // vel.gg's page layer: 1 while the map waits behind the "click to start" screen.
       introState: 148263168,
@@ -589,7 +597,7 @@
 
   // src/net/pump.js
   function startPump(session, onControl2) {
-    const url = URL.createObjectURL(new Blob(['(() => {\n  // relay/src/protocol.js\n  var PROTOCOL_VERSION = 4;\n  var ROLES = Object.freeze(["host", "guest"]);\n  var RELAY_MESSAGE_TYPES = Object.freeze(["welcome", "peer", "error"]);\n  var MAX_GUESTS = 4;\n  var MAX_TEXT_BYTES = 4096;\n  var MAX_BINARY_BYTES = 65536;\n  var MAX_PACKET_BYTES = 1264;\n  function relaySocketUrl(relayBase, room, role, guestId) {\n    const url = new URL(relayBase);\n    url.protocol = url.protocol === "http:" || url.protocol === "ws:" ? "ws:" : "wss:";\n    url.pathname = `/v1/rooms/${encodeURIComponent(room)}`;\n    url.search = `?role=${role}&v=${PROTOCOL_VERSION}${role === "guest" ? `&id=${guestId}` : ""}`;\n    return url.toString();\n  }\n  var BATCH_VERSION = 1;\n  var KIND_PACKETS = 1;\n  var KIND_SEAT_PACKETS = 2;\n  function writeBatch(kind, items, seatOf, packetOf) {\n    const header = kind === KIND_SEAT_PACKETS ? 3 : 2;\n    let size = 4;\n    for (const item of items) size += header + packetOf(item).byteLength;\n    if (items.length > 65535 || size > MAX_BINARY_BYTES) throw new RangeError("packet batch too large");\n    const out = new Uint8Array(size);\n    const view = new DataView(out.buffer);\n    out[0] = BATCH_VERSION;\n    out[1] = kind;\n    view.setUint16(2, items.length, true);\n    let at = 4;\n    for (const item of items) {\n      const packet = packetOf(item);\n      if (packet.byteLength > MAX_PACKET_BYTES) throw new RangeError("packet too large");\n      if (kind === KIND_SEAT_PACKETS) out[at++] = seatOf(item);\n      view.setUint16(at, packet.byteLength, true);\n      out.set(packet, at + 2);\n      at += 2 + packet.byteLength;\n    }\n    return out;\n  }\n  function readBatch(kind, data) {\n    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);\n    if (bytes.byteLength < 4 || bytes[0] !== BATCH_VERSION || bytes[1] !== kind) return null;\n    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);\n    const count = view.getUint16(2, true);\n    const items = [];\n    let at = 4;\n    for (let i = 0; i < count; i += 1) {\n      let seat = 0;\n      if (kind === KIND_SEAT_PACKETS) {\n        if (at + 1 > bytes.byteLength) return null;\n        seat = bytes[at++];\n        if (seat < 1 || seat > MAX_GUESTS) return null;\n      }\n      if (at + 2 > bytes.byteLength) return null;\n      const length = view.getUint16(at, true);\n      at += 2;\n      if (length > MAX_PACKET_BYTES || at + length > bytes.byteLength) return null;\n      items.push({ seat, packet: bytes.subarray(at, at + length) });\n      at += length;\n    }\n    return at === bytes.byteLength ? items : null;\n  }\n  var encodePackets = (packets) => writeBatch(KIND_PACKETS, packets, null, (p) => p);\n  var decodePackets = (data) => readBatch(KIND_PACKETS, data)?.map((item) => item.packet) ?? null;\n  var encodeSeatPackets = (items) => writeBatch(KIND_SEAT_PACKETS, items, (i) => i.seat, (i) => i.packet);\n  var decodeSeatPackets = (data) => readBatch(KIND_SEAT_PACKETS, data);\n  function parseControl(text) {\n    if (typeof text !== "string" || text.length > MAX_TEXT_BYTES) return null;\n    let value;\n    try {\n      value = JSON.parse(text);\n    } catch {\n      return null;\n    }\n    const ok = value && typeof value === "object" && !Array.isArray(value) && typeof value.t === "string" && value.t.length <= 32;\n    return ok ? value : null;\n  }\n\n  // src/net/queues.js\n  var QueueReader = class {\n    constructor(buffer, loopback, base, { consume = false } = {}) {\n      this.i32 = new Int32Array(buffer);\n      this.u8 = new Uint8Array(buffer);\n      this.lb = loopback;\n      this.base = base;\n      this.readIndex = base + loopback.offGet >> 2;\n      this.writeIndex = base + loopback.offSend >> 2;\n      this.consume = consume;\n      this.cursor = Atomics.load(this.i32, this.writeIndex);\n      this.lost = 0;\n    }\n    /** Forgets everything written so far. */\n    skip() {\n      this.cursor = Atomics.load(this.i32, this.writeIndex);\n      if (this.consume) Atomics.store(this.i32, this.readIndex, this.cursor);\n    }\n    /** New packets since the last call. Slots the engine overwrote before we got to them count as lost. */\n    poll(out = []) {\n      const { slots, slotSize, offLen, dataMax } = this.lb;\n      let written = Atomics.load(this.i32, this.writeIndex);\n      if (written - this.cursor > slots - 1) {\n        this.lost += written - (slots - 1) - this.cursor;\n        this.cursor = written - (slots - 1);\n      }\n      while (this.cursor < written) {\n        const slot = this.base + (this.cursor & slots - 1) * slotSize;\n        const length = this.i32[slot + offLen >> 2];\n        const packet = length > 0 && length <= dataMax ? this.u8.slice(slot, slot + length) : null;\n        written = Atomics.load(this.i32, this.writeIndex);\n        if (written - this.cursor > slots - 1) this.lost += 1;\n        else if (packet) out.push(packet);\n        this.cursor += 1;\n      }\n      if (this.consume) Atomics.store(this.i32, this.readIndex, this.cursor);\n      return out;\n    }\n  };\n  var QueueWriter = class {\n    constructor(buffer, loopback, base) {\n      this.i32 = new Int32Array(buffer);\n      this.u8 = new Uint8Array(buffer);\n      this.lb = loopback;\n      this.base = base;\n      this.readIndex = base + loopback.offGet >> 2;\n      this.writeIndex = base + loopback.offSend >> 2;\n    }\n    hasRoom() {\n      return Atomics.load(this.i32, this.writeIndex) - Atomics.load(this.i32, this.readIndex) < this.lb.slots - 1;\n    }\n    /** False, without writing, when the engine has not caught up yet; the caller retries later. */\n    push(packet, port) {\n      const { slots, slotSize, offLen, offPort, dataMax } = this.lb;\n      if (packet.byteLength === 0 || packet.byteLength > dataMax) return true;\n      if (!this.hasRoom()) return false;\n      const written = Atomics.load(this.i32, this.writeIndex);\n      const slot = this.base + (written & slots - 1) * slotSize;\n      this.u8.set(packet, slot);\n      Atomics.store(this.i32, slot + offLen >> 2, packet.byteLength);\n      Atomics.store(this.i32, slot + offPort >> 2, port);\n      Atomics.add(this.i32, this.writeIndex, 1);\n      return true;\n    }\n  };\n  function connectionlessCommand(packet) {\n    if (packet.byteLength < 5 || packet[0] !== 255 || packet[1] !== 255 || packet[2] !== 255 || packet[3] !== 255) return null;\n    let end = 4;\n    while (end < packet.byteLength && end < 64 && packet[end] !== 0 && packet[end] !== 32 && packet[end] !== 10) end += 1;\n    return String.fromCharCode(...packet.subarray(4, end));\n  }\n\n  // src/net/pump-worker.js\n  var POLL_MS = 1;\n  var FLUSH_MS = 4;\n  var INBOX_LIMIT = 512;\n  var PING_MS = 2e3;\n  var state = {\n    role: null,\n    url: null,\n    socket: null,\n    closed: false,\n    retries: 0,\n    readers: [],\n    writer: null,\n    ports: {},\n    reading: false,\n    injecting: false,\n    dropUntilConnect: false,\n    dropCommands: [],\n    inbox: [],\n    outbox: [],\n    lastFlush: 0,\n    looping: false,\n    stats: { packetsOut: 0, packetsIn: 0, bytesOut: 0, bytesIn: 0, framesOut: 0, framesIn: 0, dropped: 0, lost: 0, rtt: null, rtts: {} }\n  };\n  var hosting = () => state.role === "host";\n  var post = (message) => self.postMessage(message);\n  self.onmessage = ({ data: message }) => {\n    switch (message.type) {\n      case "connect":\n        state.role = message.role;\n        state.url = relaySocketUrl(message.relay, message.room, message.role, message.guestId);\n        open();\n        loop();\n        break;\n      case "attach":\n        state.readers = message.reads.map(({ seat, base }) => ({ seat, queue: new QueueReader(message.buffer, message.loopback, base, { consume: true }) }));\n        state.writer = new QueueWriter(message.buffer, message.loopback, message.writeBase);\n        state.ports = message.ports;\n        state.reading = Boolean(message.reading);\n        state.injecting = Boolean(message.injecting);\n        state.dropCommands = message.dropCommands ?? [];\n        break;\n      case "read":\n        for (const { queue } of state.readers) queue.skip();\n        state.dropUntilConnect = Boolean(message.dropUntilConnect);\n        state.reading = true;\n        break;\n      case "inject":\n        state.injecting = Boolean(message.on);\n        if (message.clearInbox) state.inbox.length = 0;\n        break;\n      case "send":\n        sendText(message.message);\n        break;\n      case "close":\n        state.closed = true;\n        try {\n          state.socket?.close(1e3, "bye");\n        } catch {\n        }\n        break;\n    }\n  };\n  function open() {\n    if (state.closed) return;\n    let socket;\n    try {\n      socket = new WebSocket(state.url);\n    } catch (error) {\n      post({ type: "socket", state: "error", reason: String(error?.message ?? error) });\n      retry();\n      return;\n    }\n    socket.binaryType = "arraybuffer";\n    state.socket = socket;\n    post({ type: "socket", state: "connecting" });\n    socket.onopen = () => {\n      state.retries = 0;\n      post({ type: "socket", state: "open" });\n    };\n    socket.onmessage = ({ data }) => typeof data === "string" ? onText(data) : onBinary(data);\n    socket.onclose = (event) => {\n      if (state.socket === socket) state.socket = null;\n      post({ type: "socket", state: "closed", code: event.code, reason: event.reason });\n      if (event.code === 4001 || event.code === 4004) state.closed = true;\n      else if (event.code === 4005) setTimeout(open, 6e4);\n      else retry();\n    };\n    socket.onerror = () => {\n    };\n  }\n  function retry() {\n    if (state.closed) return;\n    setTimeout(open, Math.min(5e3, 250 * 2 ** state.retries));\n    state.retries += 1;\n  }\n  function onBinary(data) {\n    const items = hosting() ? decodeSeatPackets(data) : decodePackets(data)?.map((packet) => ({ seat: 0, packet }));\n    if (!items) return;\n    state.stats.framesIn += 1;\n    for (const item of items) {\n      state.stats.packetsIn += 1;\n      state.stats.bytesIn += item.packet.byteLength;\n      const command = connectionlessCommand(item.packet);\n      if (command && state.dropCommands.includes(command)) continue;\n      state.inbox.push(item);\n    }\n    if (state.inbox.length > INBOX_LIMIT) {\n      state.stats.dropped += state.inbox.length - INBOX_LIMIT;\n      state.inbox.splice(0, state.inbox.length - INBOX_LIMIT);\n    }\n    pump();\n  }\n  function onText(text) {\n    const message = parseControl(text);\n    if (!message) return;\n    if (message.t === "ping") {\n      sendText(hosting() ? { t: "pong", ts: message.ts, to: message.from } : { t: "pong", ts: message.ts });\n    } else if (message.t === "pong") {\n      if (typeof message.ts !== "number") return;\n      const rtt = Math.max(0, performance.now() - message.ts);\n      if (hosting()) {\n        if (Number.isInteger(message.from)) state.stats.rtts[message.from] = rtt;\n        state.stats.rtt = Math.max(0, ...Object.values(state.stats.rtts));\n      } else {\n        state.stats.rtt = rtt;\n      }\n    } else {\n      post({ type: "control", message });\n    }\n  }\n  function sendText(message) {\n    if (state.socket?.readyState !== WebSocket.OPEN) return false;\n    state.socket.send(JSON.stringify(message));\n    return true;\n  }\n  function flush(now) {\n    if (!state.outbox.length) return;\n    const socket = state.socket;\n    if (socket?.readyState !== WebSocket.OPEN) {\n      state.stats.dropped += state.outbox.length;\n    } else {\n      const seats = hosting();\n      const perPacket = seats ? 3 : 2;\n      let batch = [];\n      let size = 4;\n      const send = () => {\n        if (!batch.length) return;\n        socket.send(seats ? encodeSeatPackets(batch) : encodePackets(batch.map((item) => item.packet)));\n        state.stats.framesOut += 1;\n        batch = [];\n        size = 4;\n      };\n      for (const item of state.outbox) {\n        const bytes = perPacket + item.packet.byteLength;\n        if (size + bytes > MAX_BINARY_BYTES) send();\n        batch.push(item);\n        size += bytes;\n        state.stats.packetsOut += 1;\n        state.stats.bytesOut += item.packet.byteLength;\n      }\n      send();\n    }\n    state.outbox.length = 0;\n    state.lastFlush = now;\n  }\n  function pump() {\n    const now = performance.now();\n    if (state.reading) {\n      let lost = 0;\n      for (const { seat, queue } of state.readers) {\n        let packets = queue.poll([]);\n        lost += queue.lost;\n        if (state.dropUntilConnect && packets.length) {\n          const first = packets.findIndex((packet) => connectionlessCommand(packet) === "connect");\n          packets = first < 0 ? [] : packets.slice(first);\n          if (first >= 0) state.dropUntilConnect = false;\n        }\n        for (const packet of packets) state.outbox.push({ seat, packet });\n      }\n      state.stats.lost = lost;\n    }\n    if (state.outbox.length && now - state.lastFlush >= FLUSH_MS) flush(now);\n    if (state.writer && state.injecting) {\n      while (state.inbox.length && state.writer.push(state.inbox[0].packet, state.ports[state.inbox[0].seat] ?? 0)) state.inbox.shift();\n    }\n  }\n  async function loop() {\n    if (state.looping) return;\n    state.looping = true;\n    const tick = new Int32Array(new SharedArrayBuffer(4));\n    let lastPing = 0;\n    let lastStats = 0;\n    while (!state.closed) {\n      pump();\n      const now = performance.now();\n      if (now - lastPing >= PING_MS) {\n        lastPing = now;\n        sendText({ t: "ping", ts: now });\n      }\n      if (now - lastStats >= 1e3) {\n        lastStats = now;\n        post({ type: "stats", stats: { ...state.stats, rtts: { ...state.stats.rtts }, inbox: state.inbox.length } });\n      }\n      const wait = Atomics.waitAsync ? Atomics.waitAsync(tick, 0, 0, POLL_MS) : null;\n      if (wait?.async) await wait.value;\n      else await new Promise((resolve) => setTimeout(resolve, POLL_MS));\n    }\n  }\n})();\n'], { type: "text/javascript" }));
+    const url = URL.createObjectURL(new Blob(['(() => {\n  // relay/src/protocol.js\n  var PROTOCOL_VERSION = 4;\n  var ROLES = Object.freeze(["host", "guest"]);\n  var RELAY_MESSAGE_TYPES = Object.freeze(["welcome", "peer", "error"]);\n  var DEDICATED_GUESTS = 5;\n  var MAX_TEXT_BYTES = 4096;\n  var MAX_BINARY_BYTES = 65536;\n  var MAX_PACKET_BYTES = 1264;\n  function relaySocketUrl(relayBase, room, role, guestId) {\n    const url = new URL(relayBase);\n    url.protocol = url.protocol === "http:" || url.protocol === "ws:" ? "ws:" : "wss:";\n    url.pathname = `/v1/rooms/${encodeURIComponent(room)}`;\n    url.search = `?role=${role}&v=${PROTOCOL_VERSION}${role === "guest" ? `&id=${guestId}` : ""}`;\n    return url.toString();\n  }\n  var BATCH_VERSION = 1;\n  var KIND_PACKETS = 1;\n  var KIND_SEAT_PACKETS = 2;\n  function writeBatch(kind, items, seatOf, packetOf) {\n    const header = kind === KIND_SEAT_PACKETS ? 3 : 2;\n    let size = 4;\n    for (const item of items) size += header + packetOf(item).byteLength;\n    if (items.length > 65535 || size > MAX_BINARY_BYTES) throw new RangeError("packet batch too large");\n    const out = new Uint8Array(size);\n    const view = new DataView(out.buffer);\n    out[0] = BATCH_VERSION;\n    out[1] = kind;\n    view.setUint16(2, items.length, true);\n    let at = 4;\n    for (const item of items) {\n      const packet = packetOf(item);\n      if (packet.byteLength > MAX_PACKET_BYTES) throw new RangeError("packet too large");\n      if (kind === KIND_SEAT_PACKETS) out[at++] = seatOf(item);\n      view.setUint16(at, packet.byteLength, true);\n      out.set(packet, at + 2);\n      at += 2 + packet.byteLength;\n    }\n    return out;\n  }\n  function readBatch(kind, data) {\n    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);\n    if (bytes.byteLength < 4 || bytes[0] !== BATCH_VERSION || bytes[1] !== kind) return null;\n    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);\n    const count = view.getUint16(2, true);\n    const items = [];\n    let at = 4;\n    for (let i = 0; i < count; i += 1) {\n      let seat = 0;\n      if (kind === KIND_SEAT_PACKETS) {\n        if (at + 1 > bytes.byteLength) return null;\n        seat = bytes[at++];\n        if (seat < 1 || seat > DEDICATED_GUESTS) return null;\n      }\n      if (at + 2 > bytes.byteLength) return null;\n      const length = view.getUint16(at, true);\n      at += 2;\n      if (length > MAX_PACKET_BYTES || at + length > bytes.byteLength) return null;\n      items.push({ seat, packet: bytes.subarray(at, at + length) });\n      at += length;\n    }\n    return at === bytes.byteLength ? items : null;\n  }\n  var encodePackets = (packets) => writeBatch(KIND_PACKETS, packets, null, (p) => p);\n  var decodePackets = (data) => readBatch(KIND_PACKETS, data)?.map((item) => item.packet) ?? null;\n  var encodeSeatPackets = (items) => writeBatch(KIND_SEAT_PACKETS, items, (i) => i.seat, (i) => i.packet);\n  var decodeSeatPackets = (data) => readBatch(KIND_SEAT_PACKETS, data);\n  function parseControl(text) {\n    if (typeof text !== "string" || text.length > MAX_TEXT_BYTES) return null;\n    let value;\n    try {\n      value = JSON.parse(text);\n    } catch {\n      return null;\n    }\n    const ok = value && typeof value === "object" && !Array.isArray(value) && typeof value.t === "string" && value.t.length <= 32;\n    return ok ? value : null;\n  }\n\n  // src/net/queues.js\n  var QueueReader = class {\n    constructor(buffer, loopback, base, { consume = false } = {}) {\n      this.i32 = new Int32Array(buffer);\n      this.u8 = new Uint8Array(buffer);\n      this.lb = loopback;\n      this.base = base;\n      this.readIndex = base + loopback.offGet >> 2;\n      this.writeIndex = base + loopback.offSend >> 2;\n      this.consume = consume;\n      this.cursor = Atomics.load(this.i32, this.writeIndex);\n      this.lost = 0;\n    }\n    /** Forgets everything written so far. */\n    skip() {\n      this.cursor = Atomics.load(this.i32, this.writeIndex);\n      if (this.consume) Atomics.store(this.i32, this.readIndex, this.cursor);\n    }\n    /** New packets since the last call. Slots the engine overwrote before we got to them count as lost. */\n    poll(out = []) {\n      const { slots, slotSize, offLen, dataMax } = this.lb;\n      let written = Atomics.load(this.i32, this.writeIndex);\n      if (written - this.cursor > slots - 1) {\n        this.lost += written - (slots - 1) - this.cursor;\n        this.cursor = written - (slots - 1);\n      }\n      while (this.cursor < written) {\n        const slot = this.base + (this.cursor & slots - 1) * slotSize;\n        const length = this.i32[slot + offLen >> 2];\n        const packet = length > 0 && length <= dataMax ? this.u8.slice(slot, slot + length) : null;\n        written = Atomics.load(this.i32, this.writeIndex);\n        if (written - this.cursor > slots - 1) this.lost += 1;\n        else if (packet) out.push(packet);\n        this.cursor += 1;\n      }\n      if (this.consume) Atomics.store(this.i32, this.readIndex, this.cursor);\n      return out;\n    }\n  };\n  var QueueWriter = class {\n    constructor(buffer, loopback, base) {\n      this.i32 = new Int32Array(buffer);\n      this.u8 = new Uint8Array(buffer);\n      this.lb = loopback;\n      this.base = base;\n      this.readIndex = base + loopback.offGet >> 2;\n      this.writeIndex = base + loopback.offSend >> 2;\n    }\n    hasRoom() {\n      return Atomics.load(this.i32, this.writeIndex) - Atomics.load(this.i32, this.readIndex) < this.lb.slots - 1;\n    }\n    /** False, without writing, when the engine has not caught up yet; the caller retries later. */\n    push(packet, port) {\n      const { slots, slotSize, offLen, offPort, dataMax } = this.lb;\n      if (packet.byteLength === 0 || packet.byteLength > dataMax) return true;\n      if (!this.hasRoom()) return false;\n      const written = Atomics.load(this.i32, this.writeIndex);\n      const slot = this.base + (written & slots - 1) * slotSize;\n      this.u8.set(packet, slot);\n      Atomics.store(this.i32, slot + offLen >> 2, packet.byteLength);\n      Atomics.store(this.i32, slot + offPort >> 2, port);\n      Atomics.add(this.i32, this.writeIndex, 1);\n      return true;\n    }\n  };\n  function connectionlessCommand(packet) {\n    if (packet.byteLength < 5 || packet[0] !== 255 || packet[1] !== 255 || packet[2] !== 255 || packet[3] !== 255) return null;\n    let end = 4;\n    while (end < packet.byteLength && end < 64 && packet[end] !== 0 && packet[end] !== 32 && packet[end] !== 10) end += 1;\n    return String.fromCharCode(...packet.subarray(4, end));\n  }\n\n  // src/net/pump-worker.js\n  var POLL_MS = 1;\n  var FLUSH_MS = 4;\n  var INBOX_LIMIT = 512;\n  var PING_MS = 2e3;\n  var state = {\n    role: null,\n    url: null,\n    socket: null,\n    closed: false,\n    retries: 0,\n    readers: [],\n    writer: null,\n    ports: {},\n    reading: false,\n    injecting: false,\n    dropUntilConnect: false,\n    dropCommands: [],\n    inbox: [],\n    outbox: [],\n    lastFlush: 0,\n    looping: false,\n    stats: { packetsOut: 0, packetsIn: 0, bytesOut: 0, bytesIn: 0, framesOut: 0, framesIn: 0, dropped: 0, lost: 0, rtt: null, rtts: {} }\n  };\n  var hosting = () => state.role === "host";\n  var post = (message) => self.postMessage(message);\n  self.onmessage = ({ data: message }) => {\n    switch (message.type) {\n      case "connect":\n        state.role = message.role;\n        state.url = relaySocketUrl(message.relay, message.room, message.role, message.guestId);\n        open();\n        loop();\n        break;\n      case "attach":\n        state.readers = message.reads.map(({ seat, base }) => ({ seat, queue: new QueueReader(message.buffer, message.loopback, base, { consume: true }) }));\n        state.writer = new QueueWriter(message.buffer, message.loopback, message.writeBase);\n        state.ports = message.ports;\n        state.reading = Boolean(message.reading);\n        state.injecting = Boolean(message.injecting);\n        state.dropCommands = message.dropCommands ?? [];\n        break;\n      case "read":\n        for (const { queue } of state.readers) queue.skip();\n        state.dropUntilConnect = Boolean(message.dropUntilConnect);\n        state.reading = true;\n        break;\n      case "inject":\n        state.injecting = Boolean(message.on);\n        if (message.clearInbox) state.inbox.length = 0;\n        break;\n      case "send":\n        sendText(message.message);\n        break;\n      case "close":\n        state.closed = true;\n        try {\n          state.socket?.close(1e3, "bye");\n        } catch {\n        }\n        break;\n    }\n  };\n  function open() {\n    if (state.closed) return;\n    let socket;\n    try {\n      socket = new WebSocket(state.url);\n    } catch (error) {\n      post({ type: "socket", state: "error", reason: String(error?.message ?? error) });\n      retry();\n      return;\n    }\n    socket.binaryType = "arraybuffer";\n    state.socket = socket;\n    post({ type: "socket", state: "connecting" });\n    socket.onopen = () => {\n      state.retries = 0;\n      post({ type: "socket", state: "open" });\n    };\n    socket.onmessage = ({ data }) => typeof data === "string" ? onText(data) : onBinary(data);\n    socket.onclose = (event) => {\n      if (state.socket === socket) state.socket = null;\n      post({ type: "socket", state: "closed", code: event.code, reason: event.reason });\n      if (event.code === 4001 || event.code === 4004) state.closed = true;\n      else if (event.code === 4005) setTimeout(open, 6e4);\n      else retry();\n    };\n    socket.onerror = () => {\n    };\n  }\n  function retry() {\n    if (state.closed) return;\n    setTimeout(open, Math.min(5e3, 250 * 2 ** state.retries));\n    state.retries += 1;\n  }\n  function onBinary(data) {\n    const items = hosting() ? decodeSeatPackets(data) : decodePackets(data)?.map((packet) => ({ seat: 0, packet }));\n    if (!items) return;\n    state.stats.framesIn += 1;\n    for (const item of items) {\n      state.stats.packetsIn += 1;\n      state.stats.bytesIn += item.packet.byteLength;\n      const command = connectionlessCommand(item.packet);\n      if (command && state.dropCommands.includes(command)) continue;\n      state.inbox.push(item);\n    }\n    if (state.inbox.length > INBOX_LIMIT) {\n      state.stats.dropped += state.inbox.length - INBOX_LIMIT;\n      state.inbox.splice(0, state.inbox.length - INBOX_LIMIT);\n    }\n    pump();\n  }\n  function onText(text) {\n    const message = parseControl(text);\n    if (!message) return;\n    if (message.t === "ping") {\n      sendText(hosting() ? { t: "pong", ts: message.ts, to: message.from } : { t: "pong", ts: message.ts });\n    } else if (message.t === "pong") {\n      if (typeof message.ts !== "number") return;\n      const rtt = Math.max(0, performance.now() - message.ts);\n      if (hosting()) {\n        if (Number.isInteger(message.from)) state.stats.rtts[message.from] = rtt;\n        state.stats.rtt = Math.max(0, ...Object.values(state.stats.rtts));\n      } else {\n        state.stats.rtt = rtt;\n      }\n    } else {\n      post({ type: "control", message });\n    }\n  }\n  function sendText(message) {\n    if (state.socket?.readyState !== WebSocket.OPEN) return false;\n    state.socket.send(JSON.stringify(message));\n    return true;\n  }\n  function flush(now) {\n    if (!state.outbox.length) return;\n    const socket = state.socket;\n    if (socket?.readyState !== WebSocket.OPEN) {\n      state.stats.dropped += state.outbox.length;\n    } else {\n      const seats = hosting();\n      const perPacket = seats ? 3 : 2;\n      let batch = [];\n      let size = 4;\n      const send = () => {\n        if (!batch.length) return;\n        socket.send(seats ? encodeSeatPackets(batch) : encodePackets(batch.map((item) => item.packet)));\n        state.stats.framesOut += 1;\n        batch = [];\n        size = 4;\n      };\n      for (const item of state.outbox) {\n        const bytes = perPacket + item.packet.byteLength;\n        if (size + bytes > MAX_BINARY_BYTES) send();\n        batch.push(item);\n        size += bytes;\n        state.stats.packetsOut += 1;\n        state.stats.bytesOut += item.packet.byteLength;\n      }\n      send();\n    }\n    state.outbox.length = 0;\n    state.lastFlush = now;\n  }\n  function pump() {\n    const now = performance.now();\n    if (state.reading) {\n      let lost = 0;\n      for (const { seat, queue } of state.readers) {\n        let packets = queue.poll([]);\n        lost += queue.lost;\n        if (state.dropUntilConnect && packets.length) {\n          const first = packets.findIndex((packet) => connectionlessCommand(packet) === "connect");\n          packets = first < 0 ? [] : packets.slice(first);\n          if (first >= 0) state.dropUntilConnect = false;\n        }\n        for (const packet of packets) state.outbox.push({ seat, packet });\n      }\n      state.stats.lost = lost;\n    }\n    if (state.outbox.length && now - state.lastFlush >= FLUSH_MS) flush(now);\n    if (state.writer && state.injecting) {\n      while (state.inbox.length && state.writer.push(state.inbox[0].packet, state.ports[state.inbox[0].seat] ?? 0)) state.inbox.shift();\n    }\n  }\n  async function loop() {\n    if (state.looping) return;\n    state.looping = true;\n    const tick = new Int32Array(new SharedArrayBuffer(4));\n    let lastPing = 0;\n    let lastStats = 0;\n    while (!state.closed) {\n      pump();\n      const now = performance.now();\n      if (now - lastPing >= PING_MS) {\n        lastPing = now;\n        sendText({ t: "ping", ts: now });\n      }\n      if (now - lastStats >= 1e3) {\n        lastStats = now;\n        post({ type: "stats", stats: { ...state.stats, rtts: { ...state.stats.rtts }, inbox: state.inbox.length } });\n      }\n      const wait = Atomics.waitAsync ? Atomics.waitAsync(tick, 0, 0, POLL_MS) : null;\n      if (wait?.async) await wait.value;\n      else await new Promise((resolve) => setTimeout(resolve, POLL_MS));\n    }\n  }\n})();\n'], { type: "text/javascript" }));
     const worker = new Worker(url, { name: "bo1-coop-pump" });
     worker.onmessage = ({ data: message }) => {
       if (message.type === "socket") session.onSocket(message);
@@ -705,6 +713,7 @@
         out.push({
           slot,
           state,
+          connectState: s.connectState === void 0 ? null : this.byte(base + s.connectState),
           loopback: this.int(base + s.clientAddrType) === this.build.loopbackAddressType,
           port: Atomics.load(this.u16, base + s.clientAddrPort >> 1)
         });
@@ -808,6 +817,7 @@
       nextInLine: "Another player is joining. You are next.",
       connecting: "Connecting to the host…",
       joiningGame: "Joining the host's game…",
+      waitingDedicated: (n) => `Connected. The server starts automatically when ${n} players are ready.`,
       waitingStart: "You are in. Waiting for the host to start.",
       clickToPlay: "You are in. Click the game to play.",
       lateJoin: "The host had already started: you watch until the next round, then spawn.",
@@ -924,6 +934,7 @@
       nextInLine: "Outro jogador está entrando. Você é o próximo.",
       connecting: "Conectando ao host…",
       joiningGame: "Entrando na partida do host…",
+      waitingDedicated: (n) => `Conectado. A partida começa quando ${n} jogadores estiverem prontos.`,
       waitingStart: "Você entrou. Esperando o host começar.",
       clickToPlay: "Você entrou. Clique no jogo para jogar.",
       lateJoin: "O host já tinha começado: você assiste até a próxima rodada e então nasce.",
@@ -1073,7 +1084,8 @@
       /** "host", "guest", or null when playing solo. */
       mode: room && wanted === "host" ? "host" : room && wanted === "join" ? "guest" : null,
       room,
-      relay: pickRelay(relayOverride),
+      dedicated: isDedicatedRoom(room),
+      relay: isDedicatedRoom(room) ? DEFAULT_RELAY : pickRelay(relayOverride),
       relayParam: relayOverride && isLoopback(relayOverride) ? `&coopRelay=${encodeURIComponent(relayOverride)}` : "",
       // A relay named in an invite is only used after the guest agrees to switch.
       inviteRelay: normalizeRelay(params.get("relay") ?? ""),
@@ -1142,6 +1154,7 @@
       session.socket = state;
       if (state === "closed" && code === 4005) session.overQuota ??= { resetsAt: null };
       if (state !== "open") {
+        session.dedicatedRosterKnown = false;
         session.peer = false;
         for (const guest2 of session.guests.values()) {
           if (guest2.present) guest2.leftAt = Date.now();
@@ -1149,12 +1162,12 @@
         }
       }
       if (state === "closed" && code === 4001) session.fail("replaced");
-      if (state === "closed" && code === 4004) session.fail("full", MAX_GUESTS + 1);
+      if (state === "closed" && code === 4004) session.fail("full", guestCapacity(session.room) + (session.dedicated ? 0 : 1));
       session.note(`relay ${state}${code ? ` ${code}` : ""}`);
     };
     return session;
   }
-  var validSeat = (seat) => Number.isInteger(seat) && seat >= 1 && seat <= MAX_GUESTS;
+  var validSeat = (seat, room) => Number.isInteger(seat) && seat >= 1 && seat <= guestCapacity(room);
 
   // src/session/messages.js
   function onControl(session, message) {
@@ -1164,19 +1177,20 @@
   function onHostMessage(session, message) {
     switch (message.t) {
       case "welcome":
+        session.dedicatedRosterKnown = true;
         session.overQuota = null;
         for (const seat of Array.isArray(message.guests) ? message.guests : []) guestArrived(session, seat);
         break;
       case "peer":
-        if (!validSeat(message.seat)) return;
+        if (!validSeat(message.seat, session.room)) return;
         if (message.present) guestArrived(session, message.seat);
         else guestLeft(session, message.seat);
         break;
       case "state":
-        if (validSeat(message.from)) guest(session, message.from).state = message;
+        if (validSeat(message.from, session.room)) guest(session, message.from).state = message;
         break;
       case "pause":
-        if (validSeat(message.from)) guest(session, message.from).pause = Boolean(message.on);
+        if (validSeat(message.from, session.room)) guest(session, message.from).pause = Boolean(message.on);
         break;
       case "error":
         session.note(`relay error ${message.code}`);
@@ -1189,7 +1203,7 @@
     switch (message.t) {
       case "welcome":
         session.overQuota = null;
-        session.seat = validSeat(message.seat) ? message.seat : null;
+        session.seat = validSeat(message.seat, session.room) ? message.seat : null;
         session.peer = Boolean(message.peer);
         if (session.peer) introduce(session);
         break;
@@ -1224,7 +1238,7 @@
         break;
       case "error":
         session.note(`relay error ${message.code}`);
-        if (message.code === "room_full") session.fail("full", MAX_GUESTS + 1);
+        if (message.code === "room_full") session.fail("full", guestCapacity(session.room) + (session.dedicated ? 0 : 1));
         if (message.code === "over_quota") session.overQuota = { resetsAt: message.resetsAt ?? null };
         break;
     }
@@ -1238,9 +1252,9 @@
     return record;
   }
   function guestArrived(session, seat) {
-    if (!validSeat(seat)) return;
+    if (!validSeat(seat, session.room)) return;
     const record = guest(session, seat);
-    if (!record.present) session.note(`player ${seat + 1} joined the room`);
+    if (!record.present) session.note(`player ${session.dedicated ? seat : seat + 1} joined the room`);
     Object.assign(record, { present: true, state: null, pause: false, sent: {}, sentPause: void 0 });
     session.sentLobby = null;
     sendGameInfo(session, seat);
@@ -1248,11 +1262,11 @@
   function guestLeft(session, seat) {
     const record = guest(session, seat);
     Object.assign(record, { present: false, leftAt: Date.now(), pause: false });
-    session.note(`player ${seat + 1} left the room`);
+    session.note(`player ${session.dedicated ? seat : seat + 1} left the room`);
   }
   function introduce(session) {
     send(session, { t: "state", phase: session.phase, v: VERSION, name: session.name });
-    send(session, { t: "pause", on: Boolean(session.menuOpen) });
+    send(session, { t: "pause", on: session.dedicated ? false : Boolean(session.menuOpen) });
     session.sentPhase = session.phase;
     session.sentPhaseAt = Date.now();
   }
@@ -1261,6 +1275,7 @@
     send(session, {
       t: "info",
       v: VERSION,
+      ...session.dedicated ? { target: session.dedicatedTarget ?? 5 } : {},
       hash: session.hash,
       zone,
       slug: MAP_SLUGS[zone] ?? null,
@@ -1360,7 +1375,7 @@
       if (screen2 === "ready" || screen2 === "playing") session.phase = "waiting-host";
     },
     "waiting-host"(session, engine) {
-      if (session.peer && session.hostState?.ready && session.hostState.turn && validSeat(session.seat)) {
+      if (session.peer && session.hostState?.ready && session.hostState.turn && validSeat(session.seat, session.room)) {
         engine.holdServer(true);
         session.heldAt = Date.now();
         session.phase = "freezing";
@@ -1443,6 +1458,13 @@
   }
   function syncGuestPause(session, engine, screen2) {
     const menuOpen = engine.menuOpen() && screen2 === "playing";
+    if (session.dedicated) {
+      session.menuOpen = menuOpen;
+      if (engine.dvar("svPaused")) engine.setDvar("svPaused", 0);
+      if (engine.dvar("clPaused")) engine.setDvar("clPaused", 0);
+      session.paused = false;
+      return;
+    }
     if (menuOpen !== session.menuOpen) {
       session.menuOpen = menuOpen;
       if (session.peer) send(session, { t: "pause", on: menuOpen });
@@ -1521,13 +1543,6 @@
     session.note(`moved next to the host (${why})`);
     return true;
   }
-
-  // src/game/player-colors.js
-  var FIFTH_PLAYER_COLOR = "#bd88ed";
-  var FIFTH_PLAYER_RGB = [1, 3, 5].map(
-    (start2) => parseInt(FIFTH_PLAYER_COLOR.slice(start2, start2 + 2), 16) / 255
-  );
-  var PLAYER_COLORS = ["#f2efe9", "#5aa8ff", "#f4c542", "#63d471", FIFTH_PLAYER_COLOR];
 
   // src/engine/wasm.js
   function encodeU32(value) {
@@ -1725,6 +1740,117 @@
     const digest = await crypto.subtle.digest("SHA-256", bytes);
     return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
   }
+
+  // src/engine/dedicated.js
+  var DEDICATED_HASH = "61192df377020627f52fa7e9fd28047bd53662aa46e5e3cd6e7fad0c5c35cc98";
+  var DEDICATED_LAYOUT = { table: 980, phase: 984, phaseName: 944 };
+  var LAST_PORT = 6;
+  var SUFFIX = " +set dedicated 0 +set net_ip 127.0.0.1 +set logfile 2";
+  function prepareDedicatedQueues(engine) {
+    const lb = engine.build.loopback;
+    const bytes = (LAST_PORT + 1) * lb.stride;
+    const table = engine.Module._malloc(bytes);
+    if (!table) throw new Error("Cannot allocate dedicated transport queues");
+    engine.u8.fill(0, table, table + bytes);
+    engine.u8.set(new TextEncoder().encode("kino_dedicated_phase\0"), DEDICATED_LAYOUT.phaseName);
+    engine.setInt(DEDICATED_LAYOUT.table, table);
+    const seats = {};
+    for (let port = 2; port <= LAST_PORT; port++) seats[port - 1] = { port, base: table + port * lb.stride };
+    return { seats, inbound: { port: 1, base: engine.queueAt(1) } };
+  }
+  function dedicatedBoot(bytes, module) {
+    const { body, end } = module.sections.find((section) => section.id === 11);
+    const pattern = new TextEncoder().encode(SUFFIX + "\0");
+    let found = -1;
+    for (let i = body; i <= end - pattern.length; i++) {
+      if (bytes[i] !== pattern[0] || !pattern.every((byte, j) => bytes[i + j] === byte)) continue;
+      if (found >= 0) throw new Error("Ambiguous dedicated startup suffix");
+      found = i;
+    }
+    if (found < 0) throw new Error("Missing dedicated startup suffix");
+    const out = Uint8Array.from(bytes);
+    out[found + SUFFIX.indexOf("0")] = "1".charCodeAt(0);
+    return out;
+  }
+  var dedicatedPhaseHook = (getInt) => [
+    ...op.i32(DEDICATED_LAYOUT.phase),
+    ...op.i32(DEDICATED_LAYOUT.phaseName),
+    ...op.call(getInt),
+    254,
+    23,
+    2,
+    0
+    // i32.atomic.store
+  ];
+  var dedicatedSendSites = [
+    [825, "NET_OutOfBandPrint(netsrc_t, netadr_t, char const*)", 5, 4],
+    [2257, "NET_OutOfBandData(netsrc_t, netadr_t, unsigned char const*, int)", 3, 2],
+    [4025, "Netchan_TransmitNextFragment(netchan_t*)", 10, 5],
+    [5811, "Netchan_Transmit(netchan_t*, int, char*, bool)", 3, 5],
+    [5813, "Netchan_Process(netchan_t*, msg_t*)", 1, 5],
+    [8448, "SV_SendClientVoiceData(client_t*)", 4, 5]
+  ];
+  function substitute(body, before, after) {
+    const matches = [];
+    for (let i2 = 0; i2 <= body.length - before.length; i2++) {
+      if (before.every((b, j) => b === body[i2 + j])) matches.push(i2);
+    }
+    if (matches.length !== 1) throw new Error("Dedicated send routine layout changed");
+    const [i] = matches;
+    return Uint8Array.from([...body.subarray(0, i), ...after, ...body.subarray(i + before.length)]);
+  }
+  function dedicatedSend(body, lb, queue, length) {
+    const oldSend = encodeU32(lb.base + lb.offSend);
+    const send2 = encodeU32(lb.offSend);
+    const replacement = [
+      ...op.tee(queue),
+      ...op.i32(0),
+      ...op.get(queue),
+      ...op.i32(LAST_PORT),
+      77,
+      27,
+      ...op.i32(lb.stride),
+      108,
+      ...op.i32(DEDICATED_LAYOUT.table),
+      ...op.atomicLoad,
+      op.i32Add,
+      ...op.tee(queue),
+      ...op.get(length),
+      ...op.i32(0),
+      ...op.get(length),
+      ...op.i32(lb.dataMax),
+      77,
+      27,
+      ...op.set(length),
+      ...op.get(queue),
+      40,
+      2,
+      ...send2
+    ];
+    body = substitute(body, [
+      ...op.i32(lb.stride),
+      108,
+      ...op.tee(queue),
+      ...op.i32(lb.base),
+      op.i32Add,
+      ...op.get(queue),
+      40,
+      2,
+      ...oldSend
+    ], replacement);
+    return substitute(
+      body,
+      [...op.get(queue), ...op.i32(1), 254, 30, 2, ...oldSend],
+      [...op.get(queue), ...op.i32(1), 254, 30, 2, ...send2]
+    );
+  }
+
+  // src/game/player-colors.js
+  var FIFTH_PLAYER_COLOR = "#bd88ed";
+  var FIFTH_PLAYER_RGB = [1, 3, 5].map(
+    (start2) => parseInt(FIFTH_PLAYER_COLOR.slice(start2, start2 + 2), 16) / 255
+  );
+  var PLAYER_COLORS = ["#f2efe9", "#5aa8ff", "#f4c542", "#63d471", FIFTH_PLAYER_COLOR];
 
   // src/engine/score-color.js
   function patchScoreColor(body, colorMailbox) {
@@ -2034,11 +2160,18 @@
     return Uint8Array.from([...body.subarray(0, at), ...to, ...body.subarray(at + from.length)]);
   };
   function patchEngine(input, build, role = null) {
-    const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+    let bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
     const module = readModule(bytes);
     const { functions } = build;
-    const names = functionNames(bytes, module, Object.values(functions).map(([index]) => index));
-    for (const [index, name] of Object.values(functions)) {
+    const dedicated = role === "dedicated";
+    const verified = Object.values(functions);
+    if (dedicated) {
+      if (!build.dvars.dedicated) throw new Error("Unsupported dedicated engine build");
+      bytes = dedicatedBoot(bytes, module);
+      verified.push([272, "Dvar_GetInt(char const*)"], ...dedicatedSendSites);
+    }
+    const names = functionNames(bytes, module, verified.map(([index]) => index));
+    for (const [index, name] of verified) {
       if (names.get(index) !== name) throw new Error(`function ${index} is ${names.get(index)}, expected ${name}`);
     }
     const slot = (key) => functions[key][0] - module.importedFunctions;
@@ -2050,6 +2183,13 @@
       // solo never runs into: leave the attachment as it was instead.
       [slot("cachedTagUpdate"), dropCalls(functions.comError[0], 3, 2)]
     ]);
+    if (dedicated) {
+      edits.delete(slot("netGetLoopPacket"));
+      edits.set(slot("svFrame"), prepend([...dedicatedPhaseHook(272), ...serverFrameHook(build, 1)], 1, 1));
+      for (const [index, , queue, length] of dedicatedSendSites) {
+        edits.set(index - module.importedFunctions, (body) => dedicatedSend(body, build.loopback, queue, length));
+      }
+    }
     if (role && functions.drawOverheadNames) {
       edits.set(slot("updatePlayerNames"), replaceOnce({
         fn: "updatePlayerNames",
@@ -2112,15 +2252,15 @@
   var LEFT_VISIBLE_MS = 6e4;
   function hostRoster(session) {
     const screen2 = screen();
-    const playing = screen2 === "playing";
+    const playing = session.dedicated ? Boolean(session.dedicatedStarted) : screen2 === "playing";
     const [hostStatus, hostTone] = playing ? ["ingame", "ok"] : screen2 === "ready" ? ["lobby", "ok"] : session.engine || screen2 === "loading" || screen2 === "download" ? ["loading", "wait"] : ["picking", "wait"];
-    const players = [{ n: 1, slot: session.hostSlot ?? null, name: session.name, host: true, status: hostStatus, tone: hostTone, ping: null }];
+    const players = session.dedicated ? [] : [{ n: 1, slot: session.hostSlot ?? null, name: session.name, host: true, status: hostStatus, tone: hostTone, ping: null }];
     const rtts = session.stats?.rtts ?? {};
-    for (let seat = 1; seat <= MAX_GUESTS; seat += 1) {
+    for (let seat = 1; seat <= guestCapacity(session.room); seat += 1) {
       const g = session.guests.get(seat);
       const [status, tone] = guestStatus(session, g, seat, playing);
       const slot = g?.present && g.slot?.state >= SLOT.connected ? g.slot.slot : null;
-      players.push({ n: seat + 1, slot, name: status === "free" ? "" : cleanName(g?.state?.name), status, tone, ping: g?.present ? roundPing(rtts[seat]) : null });
+      players.push({ n: session.dedicated ? seat : seat + 1, slot, name: status === "free" ? "" : cleanName(g?.state?.name), status, tone, ping: g?.present ? roundPing(rtts[seat]) : null });
     }
     return { t: "lobby", players, slug: MAP_SLUGS[session.zone ?? currentZone()] ?? null, horde: currentHorde(), playing };
   }
@@ -2150,9 +2290,9 @@
   }
   function syncPlayerHud(session, players) {
     if (!session.engine || !session.build?.functions.drawOverheadNames) return;
-    const names = Array(MAX_GUESTS + 1).fill("");
-    const seats = Array(MAX_GUESTS + 1).fill(0);
-    const viewerRow = session.mode === "host" ? 1 : validSeat(session.seat) ? session.seat + 1 : null;
+    const names = Array(5).fill("");
+    const seats = Array(5).fill(0);
+    const viewerRow = session.mode === "host" ? session.dedicated ? null : 1 : validSeat(session.seat, session.room) ? session.dedicated ? session.seat : session.seat + 1 : null;
     let viewer = 0;
     let colors = 0;
     for (const player of (players ?? []).slice(0, names.length)) {
@@ -2182,14 +2322,15 @@
     }
   }
   function guestRoster(session) {
-    let players = Array.isArray(session.lobby?.players) ? session.lobby.players.slice(0, MAX_GUESTS + 1) : [];
+    let players = Array.isArray(session.lobby?.players) ? session.lobby.players.slice(0, guestCapacity(session.room) + (session.dedicated ? 0 : 1)) : [];
     if (!players.length) {
-      players = [{ n: 1, name: "", host: true, status: session.peer ? "loading" : "away", tone: session.peer ? "wait" : "" }];
-      for (let seat = 1; seat <= MAX_GUESTS; seat += 1) players.push({ n: seat + 1, name: "", status: "free", tone: "" });
+      if (!session.dedicated) players = [{ n: 1, name: "", host: true, status: session.peer ? "loading" : "away", tone: session.peer ? "wait" : "" }];
+      for (let seat = 1; seat <= guestCapacity(session.room); seat += 1) players.push({ n: session.dedicated ? seat : seat + 1, name: "", status: "free", tone: "" });
     }
-    if (!validSeat(session.seat)) return players;
+    if (!validSeat(session.seat, session.room)) return players;
     const [status, tone] = ownStatus(session);
-    return players.map((p) => p.n === session.seat + 1 ? { ...p, name: session.name, ping: roundPing(session.stats?.rtt), status, tone } : p);
+    const ownRow = session.dedicated ? session.seat : session.seat + 1;
+    return players.map((p) => p.n === ownRow ? { ...p, name: session.name, ping: roundPing(session.stats?.rtt), status, tone } : p);
   }
   function ownStatus(session) {
     const phase = session.phase;
@@ -2212,19 +2353,27 @@
   function prepareHost(session, Module, args) {
     const engine = new EngineMemory(Module, session.build);
     if (!engine.mailboxesIdle()) throw new Error("unexpectedMemory");
-    const queues = engine.createGuestQueues(MAX_GUESTS);
-    engine.useInboundQueue(queues.inbound.port);
+    if (session.dedicated && (session.hash !== DEDICATED_HASH || devmapZone(args) !== "zombie_theater")) {
+      throw new Error("Dedicated mode requires the pinned Kino engine");
+    }
+    const queues = session.dedicated ? prepareDedicatedQueues(engine) : engine.createGuestQueues(guestCapacity(session.room));
+    if (!session.dedicated) engine.useInboundQueue(queues.inbound.port);
     session.engine = engine;
     session.queues = queues;
-    insertBeforeDevmap(args, ["+setqport", String(HOST_QPORT)]);
+    if (session.dedicated) {
+      const target = Number(new URLSearchParams(location.search).get("kinoPlayers") ?? 5);
+      if (!Number.isInteger(target) || target < 1 || target > 5) throw new Error("kinoPlayers must be 1..5");
+      session.dedicatedTarget = target;
+      insertBeforeDevmap(args, ["+set", "dedicated", "1", "+set", "kino_dedicated", "1", "+set", "kino_dedicated_target", String(target), "+set", "sv_maxclients", "5", "+set", "onlinegame", "0", "+set", "systemlink", "0"]);
+    } else insertBeforeDevmap(args, ["+setqport", String(HOST_QPORT)]);
     insertBeforeDevmap(args, ["+set", "kisak_web_coop", "1", "+set", "kisak_coop_players", "1"]);
     session.zone = devmapZone(args);
     const localCoopMap = ["zombie_theater", "zombie_temple"].includes(session.zone);
-    session.localKinoWait = !Module._KB_CoopWait && localCoopMap;
+    session.localKinoWait = (session.dedicated || !Module._KB_CoopWait) && localCoopMap;
     if (localCoopMap) {
       insertBeforeDevmap(args, ["+set", "kino_local_coop", "1", "+set", "kino_lobby_wait", session.localKinoWait ? "1" : "0"]);
     }
-    coopWait(session, 1);
+    if (!session.dedicated) coopWait(session, 1);
     session.gameSettings = gameSettings(args);
     const ports = Object.fromEntries(Object.entries(queues.seats).map(([seat, q]) => [seat, q.port]));
     session.pump.postMessage({
@@ -2243,13 +2392,12 @@
     if (session.peer) sendGameInfo(session);
   }
   function hostTick(session) {
-    const screen2 = screen();
+    let screen2 = screen();
     const engine = session.engine;
     const now = Date.now();
-    const ready = Boolean(engine) && (screen2 === "ready" || screen2 === "playing");
     const slots = engine && session.queues ? engine.serverSlots() : [];
     session.hostSlot = slots.find((s) => s.loopback && s.port === 0 && s.state >= SLOT.connected)?.slot ?? null;
-    for (let seat = 1; seat <= MAX_GUESTS; seat += 1) {
+    for (let seat = 1; seat <= guestCapacity(session.room); seat += 1) {
       const port = session.queues?.seats[seat]?.port;
       const slot = port ? slots.find((s) => s.loopback && s.port === port) ?? null : null;
       if (slot || session.guests.has(seat)) guest(session, seat).slot = slot;
@@ -2258,11 +2406,21 @@
     const present = all.filter((g) => g.present);
     const active = (g) => g.slot?.state === SLOT.active;
     const phase = (g) => g.state?.phase;
+    if (session.dedicated) {
+      updateDedicatedMatch(session, slots, present, now);
+      screen2 = session.dedicatedStarted ? "playing" : session.dedicatedReady ? "ready" : "loading";
+    }
+    const ready = Boolean(engine) && (screen2 === "ready" || screen2 === "playing");
     updateJoinTurn(session, present, ready, now);
     for (const g of present) {
       const normalSpeed = !engine || engine.codeTimeScale() >= NORMAL_SPEED;
       const state = { t: "state", to: g.seat, ready, slot: g.slot?.state ?? 0, screen: screen2, turn: session.joinTurn === g.seat, normalSpeed };
       sendWhenChanged(session, g, "state", state, now);
+    }
+    if (session.dedicated) {
+      broadcastLobby(session);
+      for (const g of all) kickIfStale(session, g, phase(g), now);
+      return;
     }
     session.gate = screen2 === "ready" && !session.startAlone && present.some((g) => !active(g) && !["ended", "failed"].includes(phase(g)));
     const joining = present.some((g) => ["waiting-host", ...CONNECTING].includes(phase(g)));
@@ -2281,6 +2439,43 @@
     }
     for (const g of all) kickIfStale(session, g, phase(g), now);
   }
+  function updateDedicatedMatch(session, slots, present, now) {
+    const engine = session.engine;
+    if (!engine) return;
+    const localPlayer = slots.some((s) => s.state >= SLOT.connected && s.loopback && s.port === 0);
+    const mode = engine.dvar("dedicated");
+    if (localPlayer || mode !== null && mode !== 1 && engine.dvar("comSvRunning")) {
+      session.dedicatedReady = false;
+      session.error = "Engine started a listen server instead of a playerless dedicated server";
+      return;
+    }
+    if (mode === 1 && engine.int(session.build.introState) === 1) engine.Module._KB_Input?.(7, 1, 0);
+    const phase = engine.int(DEDICATED_LAYOUT.phase);
+    const running = mode === 1 && Boolean(engine.dvar("comSvRunning"));
+    const capacity = Math.min(engine.dvar("svMaxClients"), engine.dvar("comMaxClients"));
+    if (running && phase >= 1 && capacity < 5) {
+      session.error = `Kino initialized only ${capacity} client slots; five are required`;
+    }
+    session.dedicatedReady = running && capacity >= 5 && phase >= 1 && session.socket === "open";
+    session.dedicatedStarted = running && phase >= 2;
+    session.dedicatedRound = session.dedicatedStarted ? Math.max(0, phase - 2) : 0;
+    session.dedicatedActive = present.filter((g) => g.slot?.state === SLOT.active && g.slot.connectState === CONNECTION.active && g.state?.phase === "connected").length;
+    if (session.dedicatedReady && !session.dedicatedPackResumed) {
+      session.dedicatedPackResumed = true;
+      window.dispatchEvent(new Event("kisak-map-loaded"));
+    }
+    if (session.dedicatedReady && phase === 1 && session.dedicatedActive >= session.dedicatedTarget && now - (session.dedicatedReleaseAt ?? 0) >= 1e3 && engine.command("set kino_lobby_wait 0")) {
+      session.dedicatedReleaseAt = now;
+    }
+    if (session.dedicatedActive > 0) session.dedicatedHadPlayers = true;
+    if (present.length || !session.dedicatedRosterKnown || session.socket !== "open") {
+      session.dedicatedReset = false;
+      session.dedicatedEmptySince = null;
+    } else if (session.dedicatedHadPlayers) {
+      session.dedicatedEmptySince ??= now;
+      session.dedicatedReset = now - session.dedicatedEmptySince > 3e4;
+    }
+  }
   function coopWait(session, mask) {
     const wait = session.engine?.Module._KB_CoopWait;
     if (session.coopWaitMask === mask) return;
@@ -2295,7 +2490,7 @@
     const turn = session.joinTurn ? session.guests.get(session.joinTurn) : null;
     const phase = turn?.state?.phase;
     if (turn && (!turn.present || ["connected", "ended", "failed"].includes(phase) || now - session.joinTurnAt > JOIN_TURN_MS)) {
-      session.note(`player ${turn.seat + 1}'s turn is over (${turn.present ? phase : "left"})`);
+      session.note(`player ${session.dedicated ? turn.seat : turn.seat + 1}'s turn is over (${turn.present ? phase : "left"})`);
       session.joinTurn = null;
     }
     if (session.joinTurn || !ready) return;
@@ -2303,7 +2498,7 @@
     if (next) {
       session.joinTurn = next.seat;
       session.joinTurnAt = now;
-      session.note(`player ${next.seat + 1} may connect`);
+      session.note(`player ${session.dedicated ? next.seat : next.seat + 1} may connect`);
     }
   }
   function sendWhenChanged(session, g, kind, message, now) {
@@ -2360,7 +2555,7 @@
     if (session.engine.command(`clientkick ${slot.slot}`)) {
       g.lastKickAt = now;
       g.kicks += 1;
-      session.note(`freed player ${g.seat + 1}'s slot ${slot.slot} (${g.present ? phase : "left"})`);
+      session.note(`freed player ${session.dedicated ? g.seat : g.seat + 1}'s slot ${slot.slot} (${g.present ? phase : "left"})`);
     }
   }
 
@@ -2380,7 +2575,7 @@
         return bytes;
       }
       try {
-        const patched = patchEngine(bytes, session.build, session.mode);
+        const patched = patchEngine(bytes, session.build, session.dedicated && session.mode === "host" ? "dedicated" : session.mode);
         session.patched = true;
         session.note("engine patched");
         return patched;
@@ -2416,6 +2611,7 @@
           writable: true,
           value(args) {
             if (!session.mode && session.patched) session.engine = new EngineMemory(Module, session.build);
+            if (session.mode === "host" && session.dedicated && !session.patched) throw new Error("Dedicated engine patch unavailable");
             if (!session.mode || !session.patched) return original.call(this, args);
             return (async () => {
               try {
@@ -2430,6 +2626,7 @@
                 else session.error = error.message;
                 session.note(`setup failed: ${error.stack ?? error}`);
                 session.engine?.useInboundQueue(0);
+                if (session.mode === "host" && session.dedicated) throw error;
               }
               return original.call(this, args);
             })();
@@ -3283,9 +3480,10 @@ button.act.tiny { padding: 5px 6px; font-size: 11.5px; font-weight: 600; }
     const hosting = session.mode === "host";
     const roster = hosting ? hostRoster(session).players : guestRoster(session);
     const chip = hosting ? hostSection(session, blocks, roster, screen2) : guestSection(session, blocks, screen2);
-    const me = hosting ? 1 : validSeat(session.seat) ? session.seat + 1 : 0;
+    const me = hosting ? session.dedicated ? 0 : 1 : validSeat(session.seat, session.room) ? session.dedicated ? session.seat : session.seat + 1 : 0;
     const connected = roster.filter((p) => CONNECTED.includes(p.status)).length;
-    blocks.push({ kind: "players", label: T.players, aside: T.playersAside(connected, MAX_GUESTS + 1), players: playerRows(session, roster, me) });
+    const maxPlayers = guestCapacity(session.room) + (session.dedicated ? 0 : 1);
+    blocks.push({ kind: "players", label: T.players, aside: T.playersAside(connected, maxPlayers), players: playerRows(session, roster, me) });
     const actions2 = [];
     if (!hosting && session.phase === "connected" && session.hostPos) actions2.push({ act: "goToHost", label: T.goToHost });
     actions2.push({ act: "leave", label: T.leave, style: "ghost" });
@@ -3386,7 +3584,8 @@ button.act.tiny { padding: 5px 6px; font-size: 11.5px; font-weight: 600; }
         return T.joiningGame;
       case "connected":
         if (screen2 === "playing") return null;
-        return session.hostState?.screen === "playing" || screen2 === "ready" && session.lobby?.playing ? T.clickToPlay : T.waitingStart;
+        if (session.hostState?.screen === "playing" || session.lobby?.playing) return T.clickToPlay;
+        return session.dedicated ? T.waitingDedicated(session.hostInfo?.target ?? 5) : T.waitingStart;
       case "ended":
         return T.ended;
       case "failed":
@@ -3509,13 +3708,26 @@ button.act.tiny { padding: 5px 6px; font-size: 11.5px; font-weight: 600; }
     followMovedSite();
     paramsFromHash();
     const session = createSession();
-    watchInviteOrigin(session);
     window.__bo1Coop = session;
-    session.fun = createFun();
-    watchConsole(session);
+    const serverOnly = session.dedicated && session.mode === "host";
     if (session.mode) keepSinglePlayer(session.room);
     hookWasm(session);
     hookMain(session);
+    if (serverOnly) {
+      session.phase = "hosting";
+      session.pump = startPump(session, onControl);
+      setInterval(() => {
+        try {
+          hostTick(session);
+        } catch (error) {
+          session.error = error.message;
+        }
+      }, TICK_MS);
+      return;
+    }
+    watchInviteOrigin(session);
+    session.fun = createFun();
+    watchConsole(session);
     const card = new Card(actions(session));
     session.card = card;
     card.mount();

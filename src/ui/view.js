@@ -1,6 +1,6 @@
 // Turns the session into the card's view model: a header chip, a list of blocks, and the compact pill shown while
 // playing. Pure function of the session (plus the page's screen), recomputed every tick.
-import { MAX_GUESTS } from "../../relay/src/protocol.js";
+import { guestCapacity } from "../../relay/src/protocol.js";
 import { currentHorde, currentSlug, currentZone, MAP_NAMES, MAP_SLUGS, screen as pageScreen } from "../game/page.js";
 import { AIM_SPEEDS } from "../input/gamepad.js";
 import { guestRoster, hostRoster } from "../session/lobby.js";
@@ -31,9 +31,10 @@ export function view(session) {
   const roster = hosting ? hostRoster(session).players : guestRoster(session);
   const chip = hosting ? hostSection(session, blocks, roster, screen) : guestSection(session, blocks, screen);
 
-  const me = hosting ? 1 : validSeat(session.seat) ? session.seat + 1 : 0;
+  const me = hosting ? (session.dedicated ? 0 : 1) : validSeat(session.seat, session.room) ? (session.dedicated ? session.seat : session.seat + 1) : 0;
   const connected = roster.filter((p) => CONNECTED.includes(p.status)).length;
-  blocks.push({ kind: "players", label: T.players, aside: T.playersAside(connected, MAX_GUESTS + 1), players: playerRows(session, roster, me) });
+  const maxPlayers = guestCapacity(session.room) + (session.dedicated ? 0 : 1);
+  blocks.push({ kind: "players", label: T.players, aside: T.playersAside(connected, maxPlayers), players: playerRows(session, roster, me) });
 
   const actions = [];
   if (!hosting && session.phase === "connected" && session.hostPos) actions.push({ act: "goToHost", label: T.goToHost });
@@ -148,7 +149,8 @@ function guestMessage(session, phase, mapName, screen) {
       return T.joiningGame;
     case "connected":
       if (screen === "playing") return null;
-      return session.hostState?.screen === "playing" || (screen === "ready" && session.lobby?.playing) ? T.clickToPlay : T.waitingStart;
+      if (session.hostState?.screen === "playing" || session.lobby?.playing) return T.clickToPlay;
+      return session.dedicated ? T.waitingDedicated(session.hostInfo?.target ?? 5) : T.waitingStart;
     case "ended":
       return T.ended;
     case "failed":

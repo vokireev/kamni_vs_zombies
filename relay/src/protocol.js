@@ -20,6 +20,7 @@ export const PROTOCOL_VERSION = 4;
 export const ROLES = Object.freeze(["host", "guest"]);
 export const RELAY_MESSAGE_TYPES = Object.freeze(["welcome", "peer", "error"]);
 export const MAX_GUESTS = 4;
+export const DEDICATED_GUESTS = 5;
 
 export const MAX_TEXT_BYTES = 4096;
 export const MAX_BINARY_BYTES = 65536;
@@ -33,12 +34,21 @@ export const GUEST_ID_PATTERN = /^[a-z0-9]{8,32}$/;
 const CODE_ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
 const ROOM_CODE_LENGTH = 16;
 
+/** Dedicated rooms are ordinary room codes with the reserved `ded1` first group. */
+export function isDedicatedRoom(room) {
+  return typeof room === "string" && /^ded1(?:-[0123456789abcdefghjkmnpqrstvwxyz]{4}){3}$/.test(room);
+}
+
+export const guestCapacity = (room) => (isDedicatedRoom(room) ? DEDICATED_GUESTS : MAX_GUESTS);
+
 const randomBytes = (length) => crypto.getRandomValues(new Uint8Array(length));
 const toCode = (bytes) => Array.from(bytes, (byte) => CODE_ALPHABET[byte & 31]).join("");
 
 /** "abcd-efgh-jkmn-pqrs": 16 symbols, 80 random bits. */
 export function createRoomCode(random = randomBytes) {
-  return toCode(random(ROOM_CODE_LENGTH)).match(/.{4}/g).join("-");
+  const code = toCode(random(ROOM_CODE_LENGTH)).match(/.{4}/g).join("-");
+  // Ordinary room creation must never select the server-only namespace.
+  return code.startsWith("ded1-") ? "0" + code.slice(1) : code;
 }
 
 export function createGuestId(random = randomBytes) {
@@ -105,7 +115,7 @@ function readBatch(kind, data) {
     if (kind === KIND_SEAT_PACKETS) {
       if (at + 1 > bytes.byteLength) return null;
       seat = bytes[at++];
-      if (seat < 1 || seat > MAX_GUESTS) return null;
+      if (seat < 1 || seat > DEDICATED_GUESTS) return null;
     }
     if (at + 2 > bytes.byteLength) return null;
     const length = view.getUint16(at, true);

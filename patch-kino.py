@@ -47,8 +47,11 @@ kino_watch_intro()
 
 kino_lobby_wait()
 {
-    while (GetDvarInt("kino_lobby_wait"))
+    while (GetDvarInt("kino_lobby_wait") || (GetDvarInt("kino_dedicated") &&
+           GetNumConnectedPlayers() < GetDvarInt("kino_dedicated_target")))
         wait(0.1);
+    if (GetDvarInt("kino_dedicated"))
+        SetDvar("kino_dedicated_phase", "2");
 }
 
 kino_choose(points, player)
@@ -115,6 +118,13 @@ kino_spawn()
 
 
 def patch_zombies(text):
+    text = once(text, 'main()\n{\n', 'main()\n{\n' + """
+    if (GetDvarInt("kino_dedicated"))
+    {
+        SetDvar("kino_lobby_wait", "1");
+        SetDvar("kino_dedicated_phase", "1");
+    }
+""")
     # The table has no 5p row. Use the retail four-player settings when the fifth slot is occupied.
     for prefix in ("zombie_score_start_", "zombie_team_score_start_"):
         original = f'("{prefix}"+players.size+"p")'
@@ -140,11 +150,19 @@ def patch_zombies(text):
                     return point.origin;
             }''')
     anchor = '\t\tlevel notify( "start_of_round" );'
-    text = once(text, anchor, '\t\tprintln("KINO_ROUND round=", level.round_number, " players=", players.size);\n' + anchor)
+    text = once(text, anchor, '\t\tif (GetDvarInt("kino_dedicated")) SetDvar("kino_dedicated_phase", level.round_number + 2);\n'
+                '\t\tprintln("KINO_ROUND round=", level.round_number, " players=", players.size);\n' + anchor)
     anchor = '\tself.revive_hud setText( &"ZOMBIE_REVIVING_SOLO", self );'
     text = once(text, anchor,
                 '\tself.revive_hud.color = maps\\_laststand::kino_revive_player_color(self);\n' + anchor)
     return text + HELPERS
+
+
+def patch_zombie_perks(text):
+    # A dedicated Kino room may launch with one player while the relay is empty;
+    # the solo flag is latched here and would persist after the other guests join.
+    return once(text, 'if ( players.size == 1 )\n\t\t{\n\t\t\tsolo = true;',
+                'if ( players.size == 1 && !GetDvarInt("kino_dedicated") )\n\t\t{\n\t\t\tsolo = true;')
 
 
 
@@ -257,6 +275,7 @@ def main():
     for name, patcher in (
         ("maps/_callbackglobal.gsc", patch_callback),
         ("maps/_zombiemode.gsc", patch_zombies),
+        ("maps/_zombiemode_perks.gsc", patch_zombie_perks),
         ("maps/_zombiemode_load.gsc", patch_zombie_load),
         ("maps/_loadout.gsc", patch_loadout),
         ("maps/_laststand.gsc", patch_laststand),

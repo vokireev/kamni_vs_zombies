@@ -27,7 +27,7 @@ export function hookWasm(session) {
       return bytes;
     }
     try {
-      const patched = patchEngine(bytes, session.build, session.mode);
+      const patched = patchEngine(bytes, session.build, session.dedicated && session.mode === "host" ? "dedicated" : session.mode);
       session.patched = true;
       session.note("engine patched");
       return patched;
@@ -70,6 +70,7 @@ export function hookMain(session) {
         writable: true,
         value(args) {
           if (!session.mode && session.patched) session.engine = new EngineMemory(Module, session.build);
+          if (session.mode === "host" && session.dedicated && !session.patched) throw new Error("Dedicated engine patch unavailable");
           if (!session.mode || !session.patched) return original.call(this, args);
           return (async () => {
             try {
@@ -85,6 +86,7 @@ export function hookMain(session) {
               else session.error = error.message;
               session.note(`setup failed: ${error.stack ?? error}`);
               session.engine?.useInboundQueue(0);
+              if (session.mode === "host" && session.dedicated) throw error;
             }
             return original.call(this, args);
           })();

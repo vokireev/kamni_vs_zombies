@@ -1,5 +1,5 @@
 // Control messages between players (everything except game packets), and the host's bookkeeping of its guests.
-import { MAX_GUESTS } from "../../relay/src/protocol.js";
+import { guestCapacity } from "../../relay/src/protocol.js";
 import { currentGuns, currentHorde, currentZone, MAP_SLUGS } from "../game/page.js";
 import { send } from "../net/pump.js";
 import { followHostMap } from "./guest.js";
@@ -13,19 +13,20 @@ export function onControl(session, message) {
 function onHostMessage(session, message) {
   switch (message.t) {
     case "welcome":
+      session.dedicatedRosterKnown = true;
       session.overQuota = null;
       for (const seat of Array.isArray(message.guests) ? message.guests : []) guestArrived(session, seat);
       break;
     case "peer":
-      if (!validSeat(message.seat)) return;
+      if (!validSeat(message.seat, session.room)) return;
       if (message.present) guestArrived(session, message.seat);
       else guestLeft(session, message.seat);
       break;
     case "state":
-      if (validSeat(message.from)) guest(session, message.from).state = message;
+      if (validSeat(message.from, session.room)) guest(session, message.from).state = message;
       break;
     case "pause":
-      if (validSeat(message.from)) guest(session, message.from).pause = Boolean(message.on);
+      if (validSeat(message.from, session.room)) guest(session, message.from).pause = Boolean(message.on);
       break;
     case "error":
       session.note(`relay error ${message.code}`);
@@ -39,7 +40,7 @@ function onGuestMessage(session, message) {
   switch (message.t) {
     case "welcome":
       session.overQuota = null;
-      session.seat = validSeat(message.seat) ? message.seat : null;
+      session.seat = validSeat(message.seat, session.room) ? message.seat : null;
       session.peer = Boolean(message.peer);
       if (session.peer) introduce(session);
       break;
@@ -74,7 +75,7 @@ function onGuestMessage(session, message) {
       break;
     case "error":
       session.note(`relay error ${message.code}`);
-      if (message.code === "room_full") session.fail("full", MAX_GUESTS + 1);
+      if (message.code === "room_full") session.fail("full", guestCapacity(session.room) + (session.dedicated ? 0 : 1));
       if (message.code === "over_quota") session.overQuota = { resetsAt: message.resetsAt ?? null };
       break;
   }
@@ -91,9 +92,9 @@ export function guest(session, seat) {
 }
 
 function guestArrived(session, seat) {
-  if (!validSeat(seat)) return;
+  if (!validSeat(seat, session.room)) return;
   const record = guest(session, seat);
-  if (!record.present) session.note(`player ${seat + 1} joined the room`);
+  if (!record.present) session.note(`player ${session.dedicated ? seat : seat + 1} joined the room`);
   Object.assign(record, { present: true, state: null, pause: false, sent: {}, sentPause: undefined });
   session.sentLobby = null;
   sendGameInfo(session, seat);
@@ -102,13 +103,13 @@ function guestArrived(session, seat) {
 function guestLeft(session, seat) {
   const record = guest(session, seat);
   Object.assign(record, { present: false, leftAt: Date.now(), pause: false });
-  session.note(`player ${seat + 1} left the room`);
+  session.note(`player ${session.dedicated ? seat : seat + 1} left the room`);
 }
 
 /** Guest: tells the host where it is in the join process (and its name). Repeated, so a lost message heals. */
 export function introduce(session) {
   send(session, { t: "state", phase: session.phase, v: VERSION, name: session.name });
-  send(session, { t: "pause", on: Boolean(session.menuOpen) });
+  send(session, { t: "pause", on: session.dedicated ? false : Boolean(session.menuOpen) });
   session.sentPhase = session.phase;
   session.sentPhaseAt = Date.now();
 }
@@ -119,6 +120,7 @@ export function sendGameInfo(session, to) {
   send(session, {
     t: "info",
     v: VERSION,
+    ...(session.dedicated ? { target: session.dedicatedTarget ?? 5 } : {}),
     hash: session.hash,
     zone,
     slug: MAP_SLUGS[zone] ?? null,

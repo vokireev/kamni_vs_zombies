@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDedicatedRoom } from './relay/src/protocol.js';
 
 const LISTEN_HOST = '127.0.0.1';
 const LISTEN_PORT = 20102;
@@ -136,11 +137,13 @@ server.on('upgrade', (req, client, head) => {
     return rejectUpgrade(client, 426, 'Upgrade Required');
   }
   const role = url.searchParams.get('role');
+  const room = decodeURIComponent(url.pathname.slice('/v1/rooms/'.length));
   const version = url.searchParams.get('v') ?? '4';
   const guestId = url.searchParams.get('id') ?? '';
   if (!['host', 'guest'].includes(role) || version !== '4' || (role === 'guest' && !/^[a-z0-9]{8,32}$/.test(guestId))) {
     return rejectUpgrade(client, 400, 'Bad Request');
   }
+  if (role === 'host' && isDedicatedRoom(room)) return rejectUpgrade(client, 403, 'Forbidden');
 
   const upstream = http.request({
     host: RELAY_HOST,

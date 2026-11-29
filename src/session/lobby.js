@@ -1,6 +1,6 @@
 // The lobby every player sees: five rows, host first. The host builds it from what it knows about each guest and
 // broadcasts it; guests show the host's copy, with their own row filled in from their own state.
-import { MAX_GUESTS } from "../../relay/src/protocol.js";
+import { guestCapacity } from "../../relay/src/protocol.js";
 import { SLOT } from "../engine/builds.js";
 import { currentHorde, currentZone, MAP_SLUGS, screen as pageScreen } from "../game/page.js";
 import { send } from "../net/pump.js";
@@ -18,15 +18,15 @@ const LEFT_VISIBLE_MS = 60000;
  */
 export function hostRoster(session) {
   const screen = pageScreen();
-  const playing = screen === "playing";
+  const playing = session.dedicated ? Boolean(session.dedicatedStarted) : screen === "playing";
   const [hostStatus, hostTone] = playing ? ["ingame", "ok"] : screen === "ready" ? ["lobby", "ok"] : session.engine || screen === "loading" || screen === "download" ? ["loading", "wait"] : ["picking", "wait"];
-  const players = [{ n: 1, slot: session.hostSlot ?? null, name: session.name, host: true, status: hostStatus, tone: hostTone, ping: null }];
+  const players = session.dedicated ? [] : [{ n: 1, slot: session.hostSlot ?? null, name: session.name, host: true, status: hostStatus, tone: hostTone, ping: null }];
   const rtts = session.stats?.rtts ?? {};
-  for (let seat = 1; seat <= MAX_GUESTS; seat += 1) {
+  for (let seat = 1; seat <= guestCapacity(session.room); seat += 1) {
     const g = session.guests.get(seat);
     const [status, tone] = guestStatus(session, g, seat, playing);
     const slot = g?.present && g.slot?.state >= SLOT.connected ? g.slot.slot : null;
-    players.push({ n: seat + 1, slot, name: status === "free" ? "" : cleanName(g?.state?.name), status, tone, ping: g?.present ? roundPing(rtts[seat]) : null });
+    players.push({ n: session.dedicated ? seat : seat + 1, slot, name: status === "free" ? "" : cleanName(g?.state?.name), status, tone, ping: g?.present ? roundPing(rtts[seat]) : null });
   }
   return { t: "lobby", players, slug: MAP_SLUGS[session.zone ?? currentZone()] ?? null, horde: currentHorde(), playing };
 }
@@ -61,9 +61,9 @@ export function broadcastLobby(session) {
 /** Publish the viewer slot and mirror the lobby names to this browser's HUD. */
 export function syncPlayerHud(session, players) {
   if (!session.engine || !session.build?.functions.drawOverheadNames) return;
-  const names = Array(MAX_GUESTS + 1).fill("");
-  const seats = Array(MAX_GUESTS + 1).fill(0);
-  const viewerRow = session.mode === "host" ? 1 : validSeat(session.seat) ? session.seat + 1 : null;
+  const names = Array(5).fill("");
+  const seats = Array(5).fill(0);
+  const viewerRow = session.mode === "host" ? (session.dedicated ? null : 1) : validSeat(session.seat, session.room) ? (session.dedicated ? session.seat : session.seat + 1) : null;
   let viewer = 0;
   let colors = 0;
   for (const player of (players ?? []).slice(0, names.length)) {
@@ -97,14 +97,15 @@ export function syncPlayerHud(session, players) {
 
 /** Guest: the host's lobby (or an empty one until it arrives), with our own row from our own state. */
 export function guestRoster(session) {
-  let players = Array.isArray(session.lobby?.players) ? session.lobby.players.slice(0, MAX_GUESTS + 1) : [];
+  let players = Array.isArray(session.lobby?.players) ? session.lobby.players.slice(0, guestCapacity(session.room) + (session.dedicated ? 0 : 1)) : [];
   if (!players.length) {
-    players = [{ n: 1, name: "", host: true, status: session.peer ? "loading" : "away", tone: session.peer ? "wait" : "" }];
-    for (let seat = 1; seat <= MAX_GUESTS; seat += 1) players.push({ n: seat + 1, name: "", status: "free", tone: "" });
+    if (!session.dedicated) players = [{ n: 1, name: "", host: true, status: session.peer ? "loading" : "away", tone: session.peer ? "wait" : "" }];
+    for (let seat = 1; seat <= guestCapacity(session.room); seat += 1) players.push({ n: session.dedicated ? seat : seat + 1, name: "", status: "free", tone: "" });
   }
-  if (!validSeat(session.seat)) return players;
+  if (!validSeat(session.seat, session.room)) return players;
   const [status, tone] = ownStatus(session);
-  return players.map((p) => (p.n === session.seat + 1 ? { ...p, name: session.name, ping: roundPing(session.stats?.rtt), status, tone } : p));
+  const ownRow = session.dedicated ? session.seat : session.seat + 1;
+  return players.map((p) => (p.n === ownRow ? { ...p, name: session.name, ping: roundPing(session.stats?.rtt), status, tone } : p));
 }
 
 function ownStatus(session) {

@@ -1,5 +1,6 @@
 // Edits applied to the engine's wasm before the page instantiates it. Every edit is tied to a function verified by
 // name, so a different engine build is refused instead of being patched blindly.
+import { dedicatedBoot, dedicatedPhaseHook, dedicatedSend, dedicatedSendSites } from "./dedicated.js";
 import { patchScoreColor } from "./score-color.js";
 import { patchNameplateColor, patchNameplateText } from "./nameplate-color.js";
 import { patchScoreboardName } from "./scoreboard-name.js";
@@ -125,12 +126,19 @@ const replaceOnce = ({ fn, find, replace }) => (body) => {
  * Throws when anything does not match this build exactly.
  */
 export function patchEngine(input, build, role = null) {
-  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  let bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   const module = readModule(bytes);
   const { functions } = build;
 
-  const names = functionNames(bytes, module, Object.values(functions).map(([index]) => index));
-  for (const [index, name] of Object.values(functions)) {
+  const dedicated = role === "dedicated";
+  const verified = Object.values(functions);
+  if (dedicated) {
+    if (!build.dvars.dedicated) throw new Error("Unsupported dedicated engine build");
+    bytes = dedicatedBoot(bytes, module);
+    verified.push([272, "Dvar_GetInt(char const*)"], ...dedicatedSendSites);
+  }
+  const names = functionNames(bytes, module, verified.map(([index]) => index));
+  for (const [index, name] of verified) {
     if (names.get(index) !== name) throw new Error(`function ${index} is ${names.get(index)}, expected ${name}`);
   }
 
@@ -143,6 +151,13 @@ export function patchEngine(input, build, role = null) {
     // solo never runs into: leave the attachment as it was instead.
     [slot("cachedTagUpdate"), dropCalls(functions.comError[0], 3, 2)],
   ]);
+  if (dedicated) {
+    edits.delete(slot("netGetLoopPacket")); // input uses the native server queue
+    edits.set(slot("svFrame"), prepend([...dedicatedPhaseHook(272), ...serverFrameHook(build, 1)], 1, 1));
+    for (const [index, , queue, length] of dedicatedSendSites) {
+      edits.set(index - module.importedFunctions, body => dedicatedSend(body, build.loopback, queue, length));
+    }
+  }
   if (role && functions.drawOverheadNames) {
     // The original team switch rejects TEAM_FREE (0) outright. In co-op, compare
     // that team with the other player's team just as for allies. Keep the native visibility test.

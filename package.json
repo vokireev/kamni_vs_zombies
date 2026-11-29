@@ -17,6 +17,7 @@
     "package": "node scripts/package.mjs",
     "prekino:site": "node -e \"require('node:fs').copyFileSync('extension/coop.js', 'web/coop-local.js')\"",
     "kino:site": "node serve.mjs --root web --host 127.0.0.1 --port 20101 --path /bo1z/",
+    "kino:dedicated": "node scripts/kino-dedicated.mjs",
     "kino:relay": "wrangler dev --config relay/wrangler.jsonc --ip 127.0.0.1 --port 18787 --local"
   },
   "devDependencies": {

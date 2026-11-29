@@ -2,7 +2,7 @@
 // the players; the Worker itself only validates requests.
 //
 // This folder deploys on its own (the "Deploy to Cloudflare" button points here), so it imports nothing from outside it.
-import { PROTOCOL_VERSION, ROLES, ROOM_ID_PATTERN } from "./protocol.js";
+import { DEDICATED_GUESTS, PROTOCOL_VERSION, ROLES, ROOM_ID_PATTERN } from "./protocol.js";
 import { json } from "./http.js";
 
 export { RoomRelay } from "./room.js";
@@ -39,7 +39,7 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
 
     const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/health") return json({ ok: true, protocol: PROTOCOL_VERSION }, 200, cors);
+    if (request.method === "GET" && url.pathname === "/health") return json({ ok: true, protocol: PROTOCOL_VERSION, dedicatedGuests: DEDICATED_GUESTS }, 200, cors);
     if (request.method === "GET" && url.pathname === "/usage") {
       try {
         const counter = env.USAGE.get(env.USAGE.idFromName("global"));
